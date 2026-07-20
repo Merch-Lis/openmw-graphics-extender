@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Distant Land Generator — MGEXEgui-style front-end for OpenMW's
+"""Distant Land Generator: MGEXEgui-style front-end for OpenMW's
 mge-exact distant statics bake (Karl's patched engine, --distant-statics).
 
-The mge-exact model (2026-07-13): one session-resident layer of 4x4-cell
-supercells, three size classes (near/far/very far, each a minimum static
-size and an end distance) exactly like MGE XE's mesh classes. The engine
-loads the whole bake once at startup and never touches it again; saves
-don't read it. Regeneration is incremental — per-supercell state hashes
-skip everything unchanged, so a re-run after a small mod change is fast.
+The mge-exact model: one session-resident layer of 4x4-cell supercells,
+three size classes (near/far/very far, each a minimum static size and an
+end distance) exactly like MGE XE's mesh classes. The engine loads the
+whole bake once at startup and never touches it again; saves don't read
+it. Regeneration is incremental: per-supercell state hashes skip
+everything unchanged, so a re-run after a small mod change is fast.
 
-Two plugin-selection modes (per spec):
-  * "Use current load order" — import the active content list from the MO2
+Two plugin-selection modes:
+  * "Use current load order" - import the active content list from the MO2
     profile's openmw.cfg (openmwplayer keeps it synced with MO2).
-  * Manual selection — check/uncheck freely; Select all / Clear provided.
+  * Manual selection - check/uncheck freely; Select all / Clear provided.
 
 The tool runs generation in an isolated scratch --config dir (copy of
 openmw.cfg with content= rewritten to the selection, copy of settings.cfg
 with a windowed [Video] override) so it never disturbs the play config for
-generation itself. It DOES deliberately write the coupling keys into the
+generation itself. It deliberately writes the coupling keys into the
 real settings.cfg: the distant-land cache dir (the in-game toggle) and the
-six distant-statics class settings (synced on Generate) - these MUST match
+six distant-statics class settings (synced on Generate); these must match
 between generation and gameplay or state hashes look stale. It never
 touches [Video]/[GUI] or the plugin/content config. Generation is
 interruptible and resumable (already-written chunks are served from disk on
@@ -39,10 +39,9 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-# Everything relevant to the generator lives in ITS OWN folder (Karl's
-# layout rule): exe, _internal, settings json, and the .pyw source share
-# one directory. Redeploys must replace program files only and PRESERVE
-# the settings json.
+# Everything relevant to the generator lives in its own folder: exe,
+# _internal, settings json, and the .pyw source share one directory.
+# Redeploys must replace program files only and preserve the settings json.
 if getattr(sys, "frozen", False):
     TOOL_DIR = os.path.dirname(sys.executable)
 else:
@@ -126,9 +125,9 @@ class GeneratorGUI:
             root.iconphoto(True, self._icon_img)
         except tk.TclError:
             pass
-        # DPI-adaptive: fonts scale with the true display DPI (per-monitor
-        # awareness enabled in main()); the WINDOW is sized to the laid-out
-        # content at the END of __init__ - as large as necessary, no larger.
+        # Fonts scale with the true display DPI (per-monitor awareness
+        # enabled in main()). The window is sized to the laid-out content
+        # at the end of __init__, as large as necessary and no larger.
         self.ui_scale = root.winfo_fpixels("1i") / 96.0
         root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
         # Readable tab separation: roomy per-tab padding + a gap between
@@ -140,8 +139,8 @@ class GeneratorGUI:
                         tabmargins=(int(6 * self.ui_scale), int(4 * self.ui_scale),
                                     int(6 * self.ui_scale), 0))
 
-        # Plug and play: this app folder lives INSIDE the OpenMW folder, so
-        # the engine is found by location - no configured exe path.
+        # This app folder lives inside the OpenMW folder, so the engine is
+        # found by location; no configured exe path is needed.
         self.engine_exe = os.path.join(os.path.dirname(TOOL_DIR), "openmw.exe")
         self.misplaced = not os.path.isfile(self.engine_exe)
         if self.misplaced and os.path.isfile(self.state.get("engine_exe") or ""):
@@ -349,7 +348,7 @@ class GeneratorGUI:
         self.stop_btn.pack(side="left", padx=4)
         ttk.Button(runbtns, text="View warnings", command=self.view_warnings).pack(side="left", padx=4)
         # In-game toggle: adds/removes the 'object paging disk cache dir'
-        # line in the REAL settings.cfg files. Off = bone-stock OpenMW paging.
+        # line in the real settings.cfg files. Off = stock OpenMW paging.
         self.toggle_var = tk.BooleanVar(value=self._read_ingame_toggle())
         ttk.Checkbutton(runbtns, text="Distant land enabled in-game", variable=self.toggle_var,
                         command=self._apply_ingame_toggle).pack(side="left", padx=16)
@@ -397,7 +396,7 @@ class GeneratorGUI:
             anchor="w", padx=12, pady=4)
 
         # --- lighting tab: point-light falloff model, written as
-        # fallback=LightAttenuation_* lines to BOTH real openmw.cfg files
+        # fallback=LightAttenuation_* lines to both real openmw.cfg files
         # (profile + Documents). The shader always evaluates
         # 1/(constant + linear*d + quadratic*d^2), so the model choice only
         # changes coefficients.
@@ -919,7 +918,7 @@ class GeneratorGUI:
         if self._game_running():
             messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
             return
-        # written to BOTH settings files like the class settings: the mid
+        # written to both settings files like the class settings: the mid
         # band must look the same however the game is launched
         self._write_settings_pairs(b"[Terrain]", [(b"object paging min size",
                                                    self.midrange_var.get().strip())])
@@ -1039,15 +1038,14 @@ class GeneratorGUI:
 
     def _sync_settings_to_game(self):
         # Write the chosen class settings into the real game settings.cfg
-        # files. The engine's save-load refresh (phase 3) recomputes state
-        # hashes from these same keys, so generation and gameplay MUST agree
-        # or every supercell would look stale on every load.
+        # files. The engine's save-load refresh recomputes state hashes from
+        # these same keys, so generation and gameplay must agree or every
+        # supercell looks stale on every load.
         pairs = [(("distant statics " + key).encode(), var.get().strip())
                  for key, var in self.class_vars.items() if var.get().strip()]
-        # Ship-default OFF: generation no longer force-enables distant land
-        # in-game; the cache-dir key (the enable switch) is only written when
-        # the user has ticked the toggle. Fresh installs stay stock until
-        # they opt in.
+        # Generation does not force-enable distant land in-game; the
+        # cache-dir key (the enable switch) is only written when the user
+        # has ticked the toggle. Fresh installs stay stock until they opt in.
         if self.toggle_var.get():
             pairs.append((b"object paging disk cache dir",
                           os.path.join(TOOL_DIR, "distant-land-cache")))
@@ -1091,7 +1089,7 @@ class GeneratorGUI:
             self.toggle_var.set(not self.toggle_var.get())
             return
         enable = self.toggle_var.get()
-        # the cache lives INSIDE the app's folder: everything the app produces
+        # the cache lives inside the app's folder: everything the app produces
         # travels with it, and each engine's app instance owns its own cache
         cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
         changed = []
@@ -1186,7 +1184,7 @@ class GeneratorGUI:
             f.write("\n".join(out) + "\n")
 
         # settings.cfg: copy the real one (manifest-relevant [Terrain] keys and
-        # the cache dir MUST match gameplay), override only the window
+        # the cache dir must match gameplay), override only the window
         settings_src = os.path.join(os.path.dirname(self.profile_var.get()), "settings.cfg")
         settings = ""
         if os.path.isfile(settings_src):
@@ -1221,10 +1219,10 @@ class GeneratorGUI:
         with open(os.path.join(cfgdir, "settings.cfg"), "w", encoding="utf-8", newline="\n") as f:
             f.write(settings)
 
-        # Option-2 semantics (Karl, 2026-07-13): the cache ALWAYS lives in the
-        # folder of the app instance that runs the generation. Generate forces
-        # the scratch config to this app's cache and syncs the game settings
-        # to match - whichever engine's app you bake from owns the result.
+        # The cache always lives in the folder of the app instance that runs
+        # the generation. Generate forces the scratch config to this app's
+        # cache and syncs the game settings to match; whichever engine's app
+        # you bake from owns the result.
         self.cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
         pat = r"(?m)^object paging disk cache dir\s*=.*$"
         if re.search(pat, settings):
@@ -1264,10 +1262,10 @@ class GeneratorGUI:
         # engine's state hashes fold them in). Couple them: write the chosen
         # values into the real game settings.cfg so they can never drift.
         self._sync_settings_to_game()
-        # v9: generation runs through the STANDALONE tool (no game boot, no
-        # window, no frame clock - the freeze class cannot occur). It must
-        # sit beside the engine exe (it shares the engine's DLLs); the app
-        # ships a bundled copy and installs/updates it there automatically.
+        # Generation runs through the standalone tool, which has no game
+        # boot, window or frame clock. It must sit beside the engine exe
+        # (it shares the engine's DLLs); the app ships a bundled copy and
+        # installs or updates it there automatically.
         tool = os.path.join(os.path.dirname(self.engine_exe), "openmw-distantlandtool.exe")
         bundled = os.path.join(TOOL_DIR, "openmw-distantlandtool.exe")
         if os.path.isfile(bundled):
@@ -1300,10 +1298,10 @@ class GeneratorGUI:
         threading.Thread(target=self._watch, args=(logpath,), daemon=True).start()
 
     def _watch(self, logpath):
-        # Liveness is judged by the LOG ADVANCING over time (size delta),
-        # never by the process merely existing - a deadlocked engine holds
+        # Liveness is judged by the log advancing over time (size delta),
+        # never by the process merely existing: a deadlocked engine holds
         # its RAM and its log forever. If the log freezes for 90s the GUI
-        # says so plainly instead of sitting on "Engine starting...".
+        # reports it plainly instead of sitting on "Engine starting...".
         pat = re.compile(r"Distant land generation: (\d+)/(\d+)")
         done_pat = re.compile(r"Distant land generation complete")
         last_size = 0
@@ -1331,10 +1329,10 @@ class GeneratorGUI:
                     n, total = int(m.group(1)), int(m.group(2))
                 if done_pat.search(line):
                     self.root.after(0, self.status_var.set, "Generation complete - finishing up.")
-            # No projection: per-point cost falls ~3x over the run, so linear
-            # extrapolation from early points is misleading (it once read
-            # ~102 GB for a ~25 GB bake). Report only facts: bytes written,
-            # and a warning when the drive is ACTUALLY low.
+            # No size projection: per-point cost falls roughly 3x over the
+            # run, so linear extrapolation from early points overestimates
+            # badly. Report only facts: bytes written, and a warning when
+            # the drive is low.
             if n and total and time.monotonic() - last_measure > 10:
                 last_measure = time.monotonic()
                 try:
@@ -1369,8 +1367,8 @@ class GeneratorGUI:
         self.gen_btn.config(state="normal")
         self.stop_btn.config(state="disabled")
         self._update_cache_size()
-        # Plain-language verdict from the LOG content; the numeric exit code
-        # (OS process protocol: 0 = ended normally) goes to the log pane only.
+        # Plain-language verdict from the log content; the numeric exit code
+        # (0 = ended normally) goes to the log pane only.
         completed = False
         disk_failed = False
         try:
@@ -1379,10 +1377,10 @@ class GeneratorGUI:
                 logtext = f.read()
             completed = "Distant land generation complete" in logtext
             disk_failed = "Distant land generation FAILED" in logtext
-            # A pre-mge-exact tool silently IGNORES --distant-statics and
-            # runs the retired streaming bake instead (observed 2026-07-13:
-            # 4.9 GB of wrong-format cache). The supercell mode always logs
-            # its kickoff line; its absence means the tool is stale.
+            # A pre-mge-exact tool silently ignores --distant-statics and
+            # runs the retired streaming bake instead, filling the cache
+            # with the wrong format. The supercell mode always logs its
+            # kickoff line; its absence means the tool is stale.
             if (completed or disk_failed) and "Distant statics generation" not in logtext:
                 self.status_var.set("WRONG TOOL: openmw-distantlandtool.exe beside openmw.exe is an old "
                                     "version that ignores the distant-statics mode. Replace it with this "

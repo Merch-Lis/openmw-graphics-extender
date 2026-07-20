@@ -1,0 +1,1480 @@
+#!/usr/bin/env python3
+"""Distant Land Generator — MGEXEgui-style front-end for OpenMW's
+mge-exact distant statics bake (Karl's patched engine, --distant-statics).
+
+The mge-exact model (2026-07-13): one session-resident layer of 4x4-cell
+supercells, three size classes (near/far/very far, each a minimum static
+size and an end distance) exactly like MGE XE's mesh classes. The engine
+loads the whole bake once at startup and never touches it again; saves
+don't read it. Regeneration is incremental — per-supercell state hashes
+skip everything unchanged, so a re-run after a small mod change is fast.
+
+Two plugin-selection modes (per spec):
+  * "Use current load order" — import the active content list from the MO2
+    profile's openmw.cfg (openmwplayer keeps it synced with MO2).
+  * Manual selection — check/uncheck freely; Select all / Clear provided.
+
+The tool runs generation in an isolated scratch --config dir (copy of
+openmw.cfg with content= rewritten to the selection, copy of settings.cfg
+with a windowed [Video] override) so it never disturbs the play config for
+generation itself. It DOES deliberately write the coupling keys into the
+real settings.cfg: the distant-land cache dir (the in-game toggle) and the
+six distant-statics class settings (synced on Generate) - these MUST match
+between generation and gameplay or state hashes look stale. It never
+touches [Video]/[GUI] or the plugin/content config. Generation is
+interruptible and resumable (already-written chunks are served from disk on
+the next run).
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+# Everything relevant to the generator lives in ITS OWN folder (Karl's
+# layout rule): exe, _internal, settings json, and the .pyw source share
+# one directory. Redeploys must replace program files only and PRESERVE
+# the settings json.
+if getattr(sys, "frozen", False):
+    TOOL_DIR = os.path.dirname(sys.executable)
+else:
+    TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_FILE = os.path.join(TOOL_DIR, "distant_land_generator.json")
+
+DEFAULTS = {
+    "profile_cfg": "",
+    "engine_exe": r"D:\Games\Positive\Mods\Morrowind\Mods\OpenMW\OpenMW 0.51.0 Kart wip-merged\openmw.exe",
+}
+
+CONTENT_EXTS = (".esm", ".esp", ".omwgame", ".omwaddon", ".omwscripts")
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    for k, v in DEFAULTS.items():
+        state.setdefault(k, v)
+    return state
+
+
+def save_state(state):
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+    except OSError:
+        pass
+
+
+def parse_openmw_cfg(path):
+    """Return (all lines, ordered content names, data dirs)."""
+    lines, content, data_dirs = [], [], []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            lines.append(line.rstrip("\n"))
+            m = re.match(r"^content=(.+)$", line.strip())
+            if m:
+                content.append(m.group(1).strip())
+            m = re.match(r'^data="?(.+?)"?$', line.strip())
+            if m:
+                data_dirs.append(m.group(1))
+    return lines, content, data_dirs
+
+
+def discover_plugins(data_dirs):
+    """All content files present across the data dirs (name -> mtime)."""
+    found = {}
+    for d in data_dirs:
+        try:
+            for name in os.listdir(d):
+                if name.lower().endswith(CONTENT_EXTS):
+                    found.setdefault(name, os.path.getmtime(os.path.join(d, name)))
+        except OSError:
+            continue
+    return found
+
+
+class GeneratorGUI:
+    def __init__(self, root):
+        self.root = root
+        self.state = load_state()
+        self.proc = None
+        self.scratch = None
+        self.plugins = []  # list of dicts: name, var(tk.BooleanVar), in_load_order, order_idx
+        self.sort_mode = tk.StringVar(value="load order")
+
+        root.title("OpenMW Graphics Extender")
+        try:
+            root.iconbitmap(os.path.join(TOOL_DIR, "ogx.ico"))
+        except tk.TclError:
+            pass  # icon missing: cosmetic only
+        try:
+            # iconphoto is the reliable path for the taskbar icon (some Tk
+            # builds ignore/mangle multi-page .ico via iconbitmap); keep a
+            # reference or Tk garbage-collects the image.
+            self._icon_img = tk.PhotoImage(file=os.path.join(TOOL_DIR, "ogx.png"))
+            root.iconphoto(True, self._icon_img)
+        except tk.TclError:
+            pass
+        # DPI-adaptive: fonts scale with the true display DPI (per-monitor
+        # awareness enabled in main()); the WINDOW is sized to the laid-out
+        # content at the END of __init__ - as large as necessary, no larger.
+        self.ui_scale = root.winfo_fpixels("1i") / 96.0
+        root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
+        # Readable tab separation: roomy per-tab padding + a gap between
+        # tabs (the theme default crams the labels edge-to-edge).
+        style = ttk.Style(root)
+        style.configure("TNotebook.Tab",
+                        padding=(int(16 * self.ui_scale), int(6 * self.ui_scale)))
+        style.configure("TNotebook",
+                        tabmargins=(int(6 * self.ui_scale), int(4 * self.ui_scale),
+                                    int(6 * self.ui_scale), 0))
+
+        # Plug and play: this app folder lives INSIDE the OpenMW folder, so
+        # the engine is found by location - no configured exe path.
+        self.engine_exe = os.path.join(os.path.dirname(TOOL_DIR), "openmw.exe")
+        self.misplaced = not os.path.isfile(self.engine_exe)
+        if self.misplaced and os.path.isfile(self.state.get("engine_exe") or ""):
+            self.engine_exe = self.state["engine_exe"]
+            self.misplaced = False
+
+        # --- tabs
+        nb = ttk.Notebook(root)
+        nb.pack(fill="both", expand=True, padx=4, pady=4)
+        tab_dl = ttk.Frame(nb)
+        tab_fog = ttk.Frame(nb)
+        tab_light = ttk.Frame(nb)
+        tab_oego = ttk.Frame(nb)
+        tab_paths = ttk.Frame(nb)
+        nb.add(tab_dl, text="Distant Land")
+        nb.add(tab_fog, text="Fog")
+        nb.add(tab_light, text="Lighting")
+        nb.add(tab_oego, text="OEGO")
+        nb.add(tab_paths, text="Paths")
+
+        # --- OEGO tab: Kart's engine-level performance features
+        oegof = ttk.LabelFrame(
+            tab_oego, text="OpenMW Experimental Graphics Optimizations by Kartoffels")
+        oegof.pack(fill="x", padx=8, pady=8)
+        ttk.Label(oegof, justify="left", text=(
+            "Read at game startup - close OpenMW before updating.")).pack(anchor="w", padx=6, pady=4)
+        self.oego_vars = {}
+        occf = ttk.Frame(oegof)
+        occf.pack(fill="x", padx=4, pady=2)
+        for key, label, default in (
+                ("occlusion culling", "Occlusion culling (hidden objects are skipped before draw)", True),
+                ("occlusion culling terrain", "Use terrain as occluder", True),
+                ("occlusion culling statics", "Use buildings/statics as occluders", True),
+                ("occlusion debug overlay", "Debug: show the occlusion depth buffer overlay", False),
+                ("soft shadows", "Soft shadows (8-tap PCSS-style filtering; softer edges, slight GPU cost)", False)):
+            var = tk.BooleanVar(value=default)
+            self.oego_vars[key] = var
+            ttk.Checkbutton(occf, text=label, variable=var).pack(anchor="w", padx=4, pady=1)
+        marow = ttk.Frame(oegof)
+        marow.pack(fill="x", padx=8, pady=2)
+        ttk.Label(marow, text="Occlusion safety margin (higher = objects hidden only when "
+                              "safely obscured, cures edge flicker; 0 = no margin, hide "
+                              "the instant they are covered):").pack(side="left")
+        self.oego_vars["occlusion test margin"] = tk.StringVar(value="2.0")
+        ttk.Spinbox(marow, textvariable=self.oego_vars["occlusion test margin"], width=5,
+                    from_=0, to=16, increment=0.5).pack(side="left", padx=4)
+        ttk.Button(marow, text="Default", width=7,
+                   command=lambda: self.oego_vars["occlusion test margin"].set("2.0")).pack(side="left", padx=2)
+        shrow = ttk.Frame(oegof)
+        shrow.pack(fill="x", padx=8, pady=4)
+        ttk.Label(shrow, text="Shadow update interval (1 = every frame; N = reuse shadow maps for N-1 frames):").pack(side="left")
+        self.oego_vars["shadow update interval"] = tk.StringVar(value="1")
+        ttk.Spinbox(shrow, textvariable=self.oego_vars["shadow update interval"], width=4,
+                    from_=1, to=8, increment=1).pack(side="left", padx=4)
+        ttk.Button(shrow, text="Default", width=7,
+                   command=lambda: self.oego_vars["shadow update interval"].set("1")).pack(side="left", padx=2)
+        oegobtns = ttk.Frame(oegof)
+        oegobtns.pack(fill="x", pady=4)
+        ttk.Button(oegobtns, text="Update OpenMW settings.cfg",
+                   command=lambda: self.apply_oego("default")).pack(side="left", padx=4)
+        ttk.Button(oegobtns, text="Update MO2 settings.cfg",
+                   command=lambda: self.apply_oego("mo2")).pack(side="left", padx=4)
+        self.oego_status_var = tk.StringVar(value="")
+        ttk.Label(oegof, textvariable=self.oego_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
+
+        # --- paths tab
+        paths = ttk.LabelFrame(tab_paths, text="Paths")
+        paths.pack(fill="x", padx=8, pady=8)
+        self._migrate_legacy_profile_cfg()
+        self.profile_var = tk.StringVar(value=self.state.get("profile_cfg") or "")
+
+        ttk.Label(paths, text="OpenMW (openmw.exe)").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+        self.engine_var = tk.StringVar(value=self.engine_exe)
+        ttk.Entry(paths, textvariable=self.engine_var, width=78, state="readonly").grid(
+            row=0, column=1, sticky="we", padx=4)
+        ttk.Button(paths, text="Locate...", command=self._pick_openmw).grid(row=0, column=2, padx=2)
+
+        ttk.Label(paths, text="Mod Organizer 2 (ModOrganizer.exe)").grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        self.mo2_var = tk.StringVar(value=self.state.get("mo2_dir") or "")
+        ttk.Entry(paths, textvariable=self.mo2_var, width=78, state="readonly").grid(
+            row=1, column=1, sticky="we", padx=4)
+        ttk.Button(paths, text="Locate...", command=self._pick_mo2).grid(row=1, column=2, padx=2)
+
+        ttk.Label(paths, text="MO2 profile").grid(row=2, column=0, sticky="w", padx=4, pady=2)
+        self.mo2_profile_var = tk.StringVar(value=self.state.get("mo2_profile") or "")
+        self.mo2_profile_box = ttk.Combobox(paths, textvariable=self.mo2_profile_var,
+                                            state="readonly", width=40)
+        self.mo2_profile_box.grid(row=2, column=1, sticky="w", padx=4)
+        self.mo2_profile_box.bind("<<ComboboxSelected>>", lambda e: self._mo2_profile_chosen())
+
+        ttk.Label(paths, text="Configuration in use").grid(
+            row=3, column=0, sticky="w", padx=4, pady=2)
+        self.resolved_var = tk.StringVar(value="")
+        ttk.Entry(paths, textvariable=self.resolved_var, width=78, state="readonly").grid(
+            row=3, column=1, sticky="we", padx=4)
+        ttk.Label(paths, justify="left", text=(
+            "The app reads/writes the selected MO2 profile's configuration when Mod Organizer 2\n"
+            "is set above; otherwise the OpenMW default location (Documents\\My Games\\OpenMW)."
+        )).grid(row=4, column=0, columnspan=3, sticky="w", padx=4, pady=4)
+        paths.columnconfigure(1, weight=1)
+
+        # --- logs & diagnostics frame
+        logf = ttk.LabelFrame(tab_paths, text="Logs & diagnostics")
+        logf.pack(fill="x", padx=8, pady=8)
+        self.log_path_vars = []
+        for r, label in enumerate((
+                "OpenMW log (openmw.log)",
+                "OpenMW crash dumps (openmw-crash.dmp)",
+                "MO2 log (openmw.log)",
+                "MO2 crash dumps (openmw-crash.dmp)")):
+            ttk.Label(logf, text=label).grid(row=r, column=0, sticky="w", padx=4, pady=2)
+            var = tk.StringVar(value="")
+            self.log_path_vars.append(var)
+            ttk.Entry(logf, textvariable=var, width=78, state="readonly").grid(
+                row=r, column=1, sticky="we", padx=4)
+            ttk.Button(logf, text="Open", command=lambda v=var: self._open_folder(v.get())).grid(
+                row=r, column=2, padx=2)
+        ttk.Label(logf, justify="left", text=(
+            "When launched via Mod Organizer 2, logs and dumps go to the MO2 locations."
+        )).grid(row=4, column=0, columnspan=3, sticky="w", padx=4, pady=4)
+        logf.columnconfigure(1, weight=1)
+
+        self._mo2_refresh_profiles(initial=True)
+        self._resolve_profile_cfg()
+
+        # --- plugins frame
+        plugf = ttk.LabelFrame(tab_dl, text="Plugins included in generation")
+        plugf.pack(fill="both", expand=True, padx=8, pady=4)
+        btns = ttk.Frame(plugf)
+        btns.pack(fill="x", pady=2)
+        ttk.Button(btns, text="Load plugin list", command=self.load_plugins).pack(side="left", padx=4)
+        ttk.Button(btns, text="Use current load order", command=self.use_load_order).pack(side="left", padx=4)
+        ttk.Button(btns, text="Select all", command=lambda: self._set_all(True)).pack(side="left", padx=4)
+        ttk.Button(btns, text="Clear selected", command=lambda: self._set_all(False)).pack(side="left", padx=4)
+        ttk.Label(btns, text="Sort:").pack(side="left", padx=(16, 2))
+        for mode in ("load order", "name", "type"):
+            ttk.Radiobutton(btns, text=mode, value=mode, variable=self.sort_mode,
+                            command=self.refresh_list).pack(side="left")
+
+        listwrap = ttk.Frame(plugf)
+        listwrap.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(listwrap, highlightthickness=0, height=int(240 * self.ui_scale))
+        scroll = ttk.Scrollbar(listwrap, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas)
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.canvas.bind_all("<MouseWheel>",
+                             lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
+
+        # --- run frame
+        runf = ttk.LabelFrame(tab_dl, text="Generation")
+        runf.pack(fill="x", padx=8, pady=4)
+        # MGE XE three-class model: each class = (minimum static size,
+        # end distance). Statics whose scaled radius is at least the class
+        # min size stay visible out to the class end distance; end 0 means
+        # visible to the horizon (unlimited).
+        classes = ttk.Frame(runf)
+        classes.pack(fill="x", padx=4, pady=2)
+        ttk.Label(classes, text="Size class").grid(row=0, column=0, sticky="w", padx=4)
+        ttk.Label(classes, text="Min static size (game units)").grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(classes, text="Visible until (game units, 0 = horizon)").grid(row=0, column=2, sticky="w", padx=4)
+        self.class_vars = {}
+        for row, (label, sizekey, endkey) in enumerate((
+                ("Near (small statics)", "min size near", "end near"),
+                ("Far (medium statics)", "min size far", "end far"),
+                ("Very far (landmarks)", "min size very far", "end very far")), start=1):
+            ttk.Label(classes, text=label).grid(row=row, column=0, sticky="w", padx=4, pady=1)
+            # spinbox + its Default button packed tightly in one cell, like
+            # the value/Default pairs on the other tabs
+            for col, key in ((1, sizekey), (2, endkey)):
+                var = tk.StringVar(value=self.state.get(key) or self.CLASS_DEFAULTS[key])
+                var.trace_add("write", lambda *a, k=key, v=var: self._save_class(k, v))
+                self.class_vars[key] = var
+                cell = ttk.Frame(classes)
+                cell.grid(row=row, column=col, sticky="w", padx=4, pady=1)
+                ttk.Spinbox(cell, textvariable=var, width=10, from_=0, to=500000,
+                            increment=50 if col == 1 else 4096).pack(side="left")
+                ttk.Button(cell, text="Default", width=7,
+                           command=lambda k=key, v=var: v.set(self.CLASS_DEFAULTS[k])).pack(
+                    side="left", padx=2)
+        midrow = ttk.Frame(runf)
+        midrow.pack(fill="x", padx=4, pady=(6, 2))
+        ttk.Label(midrow, text="Mid-range cutoff (size/distance; objects smaller than this "
+                               "on screen vanish before the distant-land band; lower = "
+                               "small objects visible farther):").pack(side="left")
+        self.midrange_var = tk.StringVar(value="0.01")
+        ttk.Spinbox(midrow, textvariable=self.midrange_var, width=7, from_=0.001, to=0.5,
+                    increment=0.005).pack(side="left", padx=4)
+        ttk.Button(midrow, text="Default", width=7,
+                   command=lambda: self.midrange_var.set("0.01")).pack(side="left", padx=2)
+        ttk.Button(midrow, text="Apply now", command=self.apply_midrange).pack(side="left", padx=8)
+        self.progress = ttk.Progressbar(runf, mode="determinate")
+        self.progress.pack(fill="x", padx=4, pady=4)
+        self.status_var = tk.StringVar(value="Idle. Standard usage: Load plugin list, "
+                                             "'Use current load order', then Generate.")
+        ttk.Label(runf, textvariable=self.status_var).pack(anchor="w", padx=4)
+        runbtns = ttk.Frame(runf)
+        runbtns.pack(fill="x", pady=4)
+        self.gen_btn = ttk.Button(runbtns, text="Generate distant land", command=self.generate)
+        self.gen_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(runbtns, text="Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=4)
+        ttk.Button(runbtns, text="View warnings", command=self.view_warnings).pack(side="left", padx=4)
+        # In-game toggle: adds/removes the 'object paging disk cache dir'
+        # line in the REAL settings.cfg files. Off = bone-stock OpenMW paging.
+        self.toggle_var = tk.BooleanVar(value=self._read_ingame_toggle())
+        ttk.Checkbutton(runbtns, text="Distant land enabled in-game", variable=self.toggle_var,
+                        command=self._apply_ingame_toggle).pack(side="left", padx=16)
+        ttk.Button(runbtns, text="Flush the DL cache", command=self.flush_cache).pack(side="left", padx=4)
+        self.cache_size_var = tk.StringVar(value="")
+        ttk.Label(runbtns, textvariable=self.cache_size_var).pack(side="left", padx=4)
+
+        # --- fog tab: the MGE fog envelope, written to settings.cfg as
+        # [Fog] 'mge fog start cells' / 'mge fog end cells' (the engine feeds
+        # them to the fog shader; no shader-file editing, no rebake)
+        fogf = ttk.LabelFrame(tab_fog, text="Fog distances")
+        fogf.pack(fill="x", padx=8, pady=8)
+        ttk.Label(fogf, justify="left", text=(
+            "Distances are in CELLS. One cell is 8192 game units.\n"
+            "The fog thickens gradually between these two distances.")).pack(anchor="w", padx=6, pady=4)
+        fogrow1 = ttk.Frame(fogf)
+        fogrow1.pack(fill="x", padx=4, pady=2)
+        ttk.Label(fogrow1, text="Clear air up to (cells) - everything nearer than this is crisp, "
+                                "no haze at all:").pack(side="left")
+        self.fog_start_var = tk.StringVar(value=self.state.get("mge fog start cells") or "2")
+        ttk.Spinbox(fogrow1, textvariable=self.fog_start_var, width=6, from_=0.5, to=100,
+                    increment=0.5).pack(side="left", padx=4)
+        ttk.Button(fogrow1, text="Default", width=7,
+                   command=lambda: self.fog_start_var.set("2")).pack(side="left", padx=2)
+        fogrow2 = ttk.Frame(fogf)
+        fogrow2.pack(fill="x", padx=4, pady=2)
+        ttk.Label(fogrow2, text="Fully fogged at (cells) - nothing is visible past this distance; "
+                                "raise it to reveal farther landmarks:").pack(side="left")
+        self.fog_end_var = tk.StringVar(value=self.state.get("mge fog end cells") or "5")
+        ttk.Spinbox(fogrow2, textvariable=self.fog_end_var, width=6, from_=1, to=100,
+                    increment=0.5).pack(side="left", padx=4)
+        ttk.Button(fogrow2, text="Default", width=7,
+                   command=lambda: self.fog_end_var.set("5")).pack(side="left", padx=2)
+        self.fog_hint_var = tk.StringVar(value=self._fog_hint())
+        ttk.Label(fogf, textvariable=self.fog_hint_var, justify="left").pack(anchor="w", padx=6, pady=4)
+        fogbtns = ttk.Frame(fogf)
+        fogbtns.pack(fill="x", pady=4)
+        ttk.Button(fogbtns, text="Update OpenMW settings.cfg",
+                   command=lambda: self.apply_fog("default")).pack(side="left", padx=4)
+        ttk.Button(fogbtns, text="Update MO2 settings.cfg",
+                   command=lambda: self.apply_fog("mo2")).pack(side="left", padx=4)
+        ttk.Label(tab_fog, justify="left", text=(
+            "Tip: the game only reads these when it starts - close OpenMW before applying.\n"
+            "Weather still varies the fog around these values.")).pack(
+            anchor="w", padx=12, pady=4)
+
+        # --- lighting tab: point-light falloff model, written as
+        # fallback=LightAttenuation_* lines to BOTH real openmw.cfg files
+        # (profile + Documents). The shader always evaluates
+        # 1/(constant + linear*d + quadratic*d^2), so the model choice only
+        # changes coefficients.
+        lightf = ttk.LabelFrame(tab_light, text="Light falloff model (torches, lamps, spells)")
+        lightf.pack(fill="x", padx=8, pady=8)
+        ttk.Label(lightf, justify="left", text=(
+            "How a light's brightness falls off with distance from the source.\n"
+            "  - Linear: even, gentle wash.\n"
+            "  - Quadratic: brighter at the source, dies faster at the pool's edge.\n"
+            "'Constant' caps the peak brightness right at the source.")).pack(anchor="w", padx=6, pady=4)
+        self.light_model_var = tk.StringVar(value="")
+        modelrow = ttk.Frame(lightf)
+        modelrow.pack(fill="x", padx=4, pady=2)
+        ttk.Radiobutton(modelrow, text="Linear", value="linear",
+                        variable=self.light_model_var,
+                        command=self._light_preset).pack(side="left", padx=4)
+        ttk.Radiobutton(modelrow, text="Quadratic", value="quadratic",
+                        variable=self.light_model_var,
+                        command=self._light_preset).pack(side="left", padx=4)
+        vals = ttk.Frame(lightf)
+        vals.pack(fill="x", padx=4, pady=4)
+        self.light_vars = {}
+        for col, (key, label, tip) in enumerate((
+                ("constant", "Constant", "peak brightness cap at the source (higher = dimmer peak)"),
+                ("linear", "Linear", "even falloff coefficient (0 = term off)"),
+                ("quadratic", "Quadratic", "distance-squared falloff coefficient (0 = term off)"))):
+            ttk.Label(vals, text=label).grid(row=0, column=3 * col, sticky="e", padx=(8, 2))
+            var = tk.StringVar(value="")
+            var.trace_add("write", lambda *a: self.light_model_var.set(
+                self._light_match_preset()))
+            self.light_vars[key] = var
+            ttk.Spinbox(vals, textvariable=var, width=8, from_=0, to=64,
+                        increment=0.01).grid(row=0, column=3 * col + 1, padx=2)
+            ttk.Button(vals, text="Default", width=7,
+                       command=lambda k=key: self._light_field_default(k)).grid(
+                row=0, column=3 * col + 2, padx=(2, 8))
+        lightbtns = ttk.Frame(lightf)
+        lightbtns.pack(fill="x", pady=4)
+        ttk.Button(lightbtns, text="Update OpenMW openmw.cfg",
+                   command=lambda: self.apply_light("default")).pack(side="left", padx=4)
+        ttk.Button(lightbtns, text="Update MO2 openmw.cfg",
+                   command=lambda: self.apply_light("mo2")).pack(side="left", padx=4)
+        self.light_status_var = tk.StringVar(value="")
+        ttk.Label(lightf, textvariable=self.light_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
+        ttk.Label(tab_light, justify="left", text=(
+            "The game only reads these at startup - close OpenMW before applying."
+        )).pack(anchor="w", padx=12, pady=4)
+        self._light_read_current()
+
+        # --- post-processing precision
+        ppf = ttk.LabelFrame(tab_light, text="Post-processing precision")
+        ppf.pack(fill="x", padx=8, pady=8)
+        self.hdr_chain_var = tk.BooleanVar(value=self._read_hdr_chain())
+        ttk.Checkbutton(ppf, text="16-bit effects chain (settings.cfg: 'hdr chain')",
+                        variable=self.hdr_chain_var,
+                        command=self._apply_hdr_chain).pack(anchor="w", padx=6, pady=2)
+        ttk.Label(ppf, justify="left", text=(
+            "Renders screen effects at 16-bit instead of 8-bit, removing colour banding in fog,\n"
+            "sky and water. Slightly heavier on the GPU. Takes effect next game start."
+        )).pack(anchor="w", padx=6, pady=2)
+
+        self.logbox = tk.Text(root, height=8, state="disabled", font=("Consolas", 8))
+        self.logbox.pack(fill="x", padx=8, pady=(0, 8))
+
+        if os.path.isfile(self.profile_var.get()):
+            self.load_plugins()
+        self._update_cache_size()
+        self._midrange_read_current()
+        self._oego_read_current()
+        self._show_baked_info()
+        # Content-fit window: exactly what the laid-out widgets request,
+        # clamped to the screen; user can still resize/maximize freely.
+        root.update_idletasks()
+        fit_w = min(root.winfo_reqwidth() + int(8 * self.ui_scale),
+                    int(root.winfo_screenwidth() * 0.92))
+        fit_h = min(root.winfo_reqheight() + int(8 * self.ui_scale),
+                    int(root.winfo_screenheight() * 0.90))
+        root.geometry(f"{fit_w}x{fit_h}")
+        root.minsize(min(fit_w, int(760 * self.ui_scale)), min(fit_h, int(520 * self.ui_scale)))
+
+        if self.misplaced:
+            self.status_var.set("openmw.exe not found - place the 'Distant Land Generator' folder "
+                                "inside your OpenMW folder (next to openmw.exe).")
+
+    def _show_baked_info(self):
+        # Surface what generation is currently on disk (where the game's
+        # settings point), so its age/size is visible before pressing Generate.
+        try:
+            cache_dir = None
+            for p in self._settings_paths():
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    m = re.search(r"object paging disk cache dir\s*=\s*(.+)", f.read())
+                    if m:
+                        cache_dir = m.group(1).strip()
+                        break
+            if not cache_dir:
+                return
+            ds = os.path.join(cache_dir, "distant-statics")
+            meshes = [e for e in os.scandir(ds) if e.name.endswith(".osgb")]
+            if not meshes:
+                return
+            gb = sum(e.stat().st_size for e in meshes) / 1024**3
+            newest = max(e.stat().st_mtime for e in meshes)
+            self._log(f"current generation on disk: {len(meshes)} supercells, {gb:.2f} GB, "
+                      f"baked {time.strftime('%Y-%m-%d %H:%M', time.localtime(newest))} "
+                      f"({ds})")
+        except OSError:
+            pass
+
+    # ---------- fog tab
+    def _fog_hint(self):
+        # show the viewing distance in the same unit so the numbers relate
+        try:
+            for sp in self._settings_paths():
+                with open(sp, "r", encoding="utf-8", errors="replace") as f:
+                    m = re.search(r"viewing distance\s*=\s*([0-9.]+)", f.read())
+                if m:
+                    cells = float(m.group(1)) / 8192.0
+                    return (f"Your current viewing distance is {float(m.group(1)):.0f} units "
+                            f"= {cells:.1f} cells. 'Fully fogged at' beyond that is invisible; "
+                            "raise the viewing distance in the game's options to match.")
+        except OSError:
+            pass
+        return ""
+
+    def apply_fog(self, target):
+        try:
+            start = float(self.fog_start_var.get())
+            end = float(self.fog_end_var.get())
+        except ValueError:
+            messagebox.showerror("Error", "Fog distances must be numbers (in cells).")
+            return
+        if end <= start:
+            messagebox.showerror("Error", "'Fully fogged at' must be farther than 'Clear air up to'.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - the running game would overwrite the setting on exit.")
+            return
+        if target == "mo2":
+            where = "MO2 profile"
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                messagebox.showerror("Error", "Set the Mod Organizer 2 path (and pick a profile) "
+                                              "on the Paths tab first.")
+                return
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
+        else:
+            where = "OpenMW default"
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+        if not os.path.isfile(cfg):
+            messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
+            return
+        pairs = [(b"mge fog start cells", self.fog_start_var.get().strip()),
+                 (b"mge fog end cells", self.fog_end_var.get().strip())]
+        self._write_settings_pairs(b"[Fog]", pairs, paths=[cfg])
+        self.state["mge fog start cells"] = self.fog_start_var.get().strip()
+        self.state["mge fog end cells"] = self.fog_end_var.get().strip()
+        save_state(self.state)
+        self.fog_hint_var.set(self._fog_hint())
+        self._log(f"fog updated in {where} settings.cfg: clear to {start} cells, "
+                  f"fully fogged at {end} cells (takes effect next game start)")
+
+    # ---------- lighting tab
+    LIGHT_PRESETS = {
+        # constant, linear, quadratic (Use* flags follow from non-zero values)
+        "linear": ("0.33", "3.0", "0"),
+        "quadratic": ("0.382", "0", "2.619"),
+    }
+
+    def _light_cfg_paths(self):
+        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
+        return [p for p in (self.profile_var.get(), docs) if os.path.isfile(p)]
+
+    def _light_match_preset(self):
+        cur = tuple(self.light_vars[k].get().strip() for k in ("constant", "linear", "quadratic"))
+        for name, preset in self.LIGHT_PRESETS.items():
+            try:
+                if all(abs(float(c or 0) - float(p)) < 1e-6 for c, p in zip(cur, preset)):
+                    return name
+            except ValueError:
+                pass
+        return ""
+
+    def _light_preset(self):
+        preset = self.LIGHT_PRESETS.get(self.light_model_var.get())
+        if not preset:
+            return
+        for key, val in zip(("constant", "linear", "quadratic"), preset):
+            self.light_vars[key].set(val)
+
+    def _light_read_current(self):
+        paths = self._light_cfg_paths()
+        if not paths:
+            return
+        try:
+            with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return
+        def grab(key, default):
+            m = re.search(r"^fallback=LightAttenuation_" + key + r",([0-9.]+)", text, re.M)
+            return m.group(1) if m else default
+        use_lin = grab("UseLinear", "1") != "0"
+        use_quad = grab("UseQuadratic", "0") != "0"
+        self.light_vars["constant"].set(grab("ConstantValue", "0.33"))
+        self.light_vars["linear"].set(grab("LinearValue", "3.0") if use_lin else "0")
+        self.light_vars["quadratic"].set(grab("QuadraticValue", "0") if use_quad else "0")
+        self.light_model_var.set(self._light_match_preset())
+        self.light_status_var.set("Current values loaded from " + os.path.basename(os.path.dirname(paths[0])) + " openmw.cfg")
+
+    def _light_field_default(self, key):
+        preset = self.LIGHT_PRESETS.get(self.light_model_var.get()) or self.LIGHT_PRESETS["quadratic"]
+        self.light_vars[key].set(dict(zip(("constant", "linear", "quadratic"), preset))[key])
+
+    def _pick_openmw(self):
+        path = filedialog.askopenfilename(title="Locate openmw.exe",
+                                          filetypes=[("openmw.exe", "openmw.exe")])
+        if not path:
+            return
+        if os.path.basename(path).lower() != "openmw.exe":
+            messagebox.showerror("Error", "Select openmw.exe itself - that is how the install is identified.")
+            return
+        self.engine_exe = path
+        self.engine_var.set(path)
+        self.misplaced = False
+        self.state["engine_exe"] = path
+        save_state(self.state)
+
+    def _pick_mo2(self):
+        path = filedialog.askopenfilename(title="Locate ModOrganizer.exe",
+                                          filetypes=[("ModOrganizer.exe", "ModOrganizer.exe")])
+        if not path:
+            return
+        if os.path.basename(path).lower() != "modorganizer.exe":
+            messagebox.showerror("Error", "Select ModOrganizer.exe itself - that is how the MO2 "
+                                          "install is identified.")
+            return
+        self.state["mo2_dir"] = os.path.dirname(path)
+        self.mo2_var.set(self.state["mo2_dir"])
+        save_state(self.state)
+        self._mo2_refresh_profiles()
+
+    def _resolve_profile_cfg(self):
+        # Single rule, no manual override: MO2 profile's openmw.cfg when MO2
+        # is configured, else the OpenMW default location. The resolved path
+        # is shown read-only on the Paths tab.
+        pdir = self._mo2_profiles_dir()
+        cfg = None
+        if self.state.get("mo2_dir") and pdir and self.mo2_profile_var.get():
+            cand = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
+            if os.path.isfile(cand):
+                cfg = cand
+        if not cfg:
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
+        self.profile_var.set(cfg)
+        self.state["profile_cfg"] = cfg
+        save_state(self.state)
+        if hasattr(self, "resolved_var"):
+            self.resolved_var.set(cfg)
+        if hasattr(self, "log_path_vars"):
+            self._refresh_log_paths(cfg)
+        return cfg
+
+    def _refresh_log_paths(self, cfg):
+        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW")
+        userdir = os.path.expanduser("~")
+        mo2dir = os.path.dirname(cfg) if self.state.get("mo2_dir") else ""
+        for var, val in zip(self.log_path_vars, (docs, userdir, mo2dir, mo2dir)):
+            var.set(val)
+
+    def _open_folder(self, path):
+        if path and os.path.isdir(path):
+            os.startfile(path)
+
+    def _read_hdr_chain(self):
+        # engine default is false (stock OpenMW behaviour); on only when set
+        paths = self._settings_paths()
+        if not paths:
+            return False
+        with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if ln.split("=")[0].strip() == "hdr chain":
+                    return ln.split("=", 1)[1].strip().lower() == "true"
+        return False
+
+    def _apply_hdr_chain(self):
+        val = "true" if self.hdr_chain_var.get() else "false"
+        self._write_settings_pairs(b"[Post Processing]", [(b"hdr chain", val)])
+        self._log(f"hdr chain = {val} written - takes effect next game start.")
+
+    def _migrate_legacy_profile_cfg(self):
+        # Pre-Paths-tab states carried only profile_cfg; if it points inside
+        # an MO2 profiles tree, adopt that MO2 install + profile so the
+        # derived-only model reproduces the old behavior exactly.
+        if self.state.get("mo2_dir"):
+            return
+        legacy = self.state.get("profile_cfg") or ""
+        parts = os.path.normpath(legacy).split(os.sep)
+        if "profiles" in parts[:-2]:
+            i = parts.index("profiles")
+            mo2root = os.sep.join(parts[:i])
+            if os.path.isfile(os.path.join(mo2root, "ModOrganizer.exe")):
+                self.state["mo2_dir"] = mo2root
+                self.state["mo2_profile"] = parts[i + 1]
+                save_state(self.state)
+
+    def _mo2_profiles_dir(self):
+        # Portable MO2 keeps profiles beside the exe; non-portable instances
+        # keep them under %LOCALAPPDATA%/ModOrganizer/<instance>/profiles.
+        d = self.state.get("mo2_dir")
+        if d:
+            p = os.path.join(d, "profiles")
+            if os.path.isdir(p):
+                return p
+        base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ModOrganizer")
+        if os.path.isdir(base):
+            for inst in sorted(os.listdir(base)):
+                p = os.path.join(base, inst, "profiles")
+                if os.path.isdir(p):
+                    return p
+        return None
+
+    def _mo2_refresh_profiles(self, initial=False):
+        pdir = self._mo2_profiles_dir()
+        names = sorted(n for n in os.listdir(pdir) if os.path.isdir(os.path.join(pdir, n))) if pdir else []
+        self.mo2_profile_box["values"] = names
+        if not names:
+            return
+        current = self.mo2_profile_var.get()
+        if current not in names:
+            # keep whatever profile the current cfg path points into, else first
+            for n in names:
+                if os.path.normpath(os.path.join(pdir, n)) in os.path.normpath(self.profile_var.get()):
+                    current = n
+                    break
+            else:
+                current = names[0]
+            self.mo2_profile_var.set(current)
+        if not initial:
+            self._mo2_profile_chosen()
+
+    def _mo2_profile_chosen(self):
+        pdir = self._mo2_profiles_dir()
+        name = self.mo2_profile_var.get()
+        if not pdir or not name:
+            return
+        cfg = os.path.join(pdir, name, "openmw.cfg")
+        if not os.path.isfile(cfg):
+            messagebox.showwarning("No openmw.cfg", f"Profile '{name}' has no openmw.cfg "
+                                   "(is it an OpenMW-player profile?)")
+            return
+        self.state["mo2_profile"] = name
+        save_state(self.state)
+        self._resolve_profile_cfg()
+        self.load_plugins()
+
+    def apply_light(self, target):
+        try:
+            con = float(self.light_vars["constant"].get())
+            lin = float(self.light_vars["linear"].get())
+            quad = float(self.light_vars["quadratic"].get())
+        except ValueError:
+            messagebox.showerror("Error", "Lighting coefficients must be numbers.")
+            return
+        if con <= 0 and lin <= 0 and quad <= 0:
+            messagebox.showerror("Error", "At least one coefficient must be positive, or every "
+                                          "light becomes infinitely bright.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - these are read at startup only.")
+            return
+        if target == "mo2":
+            where = "MO2 profile"
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                messagebox.showerror("Error", "Set the Mod Organizer 2 path (and pick a profile) "
+                                              "on the Paths tab first.")
+                return
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
+            cfgs = [cfg] if os.path.isfile(cfg) else []
+        else:
+            docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
+            cfgs = [docs] if os.path.isfile(docs) else []
+            where = "OpenMW default location"
+        if not cfgs:
+            messagebox.showerror("Error", f"No openmw.cfg found for the {where}.")
+            return
+        pairs = [
+            ("UseConstant", "1"),
+            ("ConstantValue", self.light_vars["constant"].get().strip()),
+            ("UseLinear", "1" if lin > 0 else "0"),
+            ("LinearValue", self.light_vars["linear"].get().strip()),
+            ("UseQuadratic", "1" if quad > 0 else "0"),
+            ("QuadraticValue", self.light_vars["quadratic"].get().strip()),
+        ]
+        for path in cfgs:
+            with open(path, "rb") as f:
+                raw = f.read()
+            eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
+            lines = raw.split(eol)
+            for key, value in pairs:
+                target = b"fallback=LightAttenuation_" + key.encode() + b","
+                val = target + value.encode()
+                for i, ln in enumerate(lines):
+                    if ln.startswith(target):
+                        lines[i] = val
+                        break
+                else:
+                    # append next to any existing LightAttenuation line, else at end
+                    for i, ln in enumerate(lines):
+                        if ln.startswith(b"fallback=LightAttenuation_"):
+                            lines.insert(i, val)
+                            break
+                    else:
+                        lines.append(val)
+            with open(path, "wb") as f:
+                f.write(eol.join(lines))
+        model = self.light_model_var.get() or "custom"
+        self.light_status_var.set(f"Updated {where} openmw.cfg ({model}): constant {con}, "
+                                  f"linear {lin}, quadratic {quad} - takes effect next game start.")
+        self._log(f"lighting applied to {where} ({model}): constant={con} linear={lin} quadratic={quad}")
+
+    OEGO_BOOL_KEYS = ("occlusion culling", "occlusion culling terrain",
+                      "occlusion culling statics", "occlusion debug overlay", "soft shadows")
+    OEGO_DEFAULTS = {"occlusion culling": True, "occlusion culling terrain": True,
+                     "occlusion culling statics": True, "occlusion debug overlay": False,
+                     "soft shadows": False, "shadow update interval": "1"}
+
+    def _oego_read_current(self):
+        # current values from the resolved settings.cfg (engine defaults
+        # where the key is absent)
+        paths = self._settings_paths()
+        text = ""
+        if paths:
+            try:
+                with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                pass
+        for key in self.OEGO_BOOL_KEYS:
+            m = re.search("^" + re.escape(key) + "\\s*=\\s*(\\S+)", text, re.M)
+            val = (m.group(1).lower() == "true") if m else self.OEGO_DEFAULTS[key]
+            self.oego_vars[key].set(val)
+        m = re.search("^occlusion test margin\\s*=\\s*([0-9.]+)", text, re.M)
+        self.oego_vars["occlusion test margin"].set(m.group(1) if m else "2.0")
+        m = re.search("^shadow update interval\\s*=\\s*(\\d+)", text, re.M)
+        self.oego_vars["shadow update interval"].set(m.group(1) if m else "1")
+        if paths:
+            self.oego_status_var.set("Current values loaded from " + paths[0])
+
+    def apply_oego(self, target):
+        try:
+            interval = int(self.oego_vars["shadow update interval"].get())
+            if interval < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Error", "Shadow update interval must be a whole number >= 1.")
+            return
+        try:
+            margin = float(self.oego_vars["occlusion test margin"].get())
+            if not 0.0 <= margin <= 16.0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Error", "Occlusion safety margin must be a number from 0 to 16.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - these are read at startup only.")
+            return
+        if target == "mo2":
+            where = "MO2 profile"
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                messagebox.showerror("Error", "Set the Mod Organizer 2 path (and pick a profile) "
+                                              "on the Paths tab first.")
+                return
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
+        else:
+            where = "OpenMW default"
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+        if not os.path.isfile(cfg):
+            messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
+            return
+        cam_pairs = [(k.encode(), "true" if self.oego_vars[k].get() else "false")
+                     for k in self.OEGO_BOOL_KEYS if not k.startswith("soft")]
+        cam_pairs.append((b"occlusion test margin", self.oego_vars["occlusion test margin"].get().strip()))
+        sh_pairs = [(b"soft shadows", "true" if self.oego_vars["soft shadows"].get() else "false"),
+                    (b"shadow update interval", str(interval))]
+        self._write_settings_pairs(b"[Camera]", cam_pairs, paths=[cfg])
+        self._write_settings_pairs(b"[Shadows]", sh_pairs, paths=[cfg])
+        self.oego_status_var.set(f"Updated {where} settings.cfg - takes effect next game start.")
+        self._log(f"OEGO updated in {where} settings.cfg: "
+                  + ", ".join(f"{k}={self.oego_vars[k].get()}" for k in self.OEGO_BOOL_KEYS)
+                  + f", occlusion test margin={margin}, shadow update interval={interval}")
+
+    def _midrange_read_current(self):
+        paths = self._settings_paths()
+        if not paths:
+            return
+        try:
+            with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                m = re.search("^object paging min size" + chr(92) + "s*=" + chr(92) + "s*([0-9.]+)",
+                              f.read(), re.M)
+            if m:
+                self.midrange_var.set(m.group(1))
+        except OSError:
+            pass
+
+    def apply_midrange(self):
+        try:
+            v = float(self.midrange_var.get())
+            if not 0.0 < v <= 1.0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Error", "Mid-range cutoff must be a number between 0 and 1 "
+                                          "(OpenMW default 0.01).")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
+            return
+        # written to BOTH settings files like the class settings: the mid
+        # band must look the same however the game is launched
+        self._write_settings_pairs(b"[Terrain]", [(b"object paging min size",
+                                                   self.midrange_var.get().strip())])
+        self._log(f"mid-range cutoff applied to all settings files: {v} "
+                  "(takes effect next game start)")
+
+    def _update_cache_size(self):
+        cache = os.path.join(TOOL_DIR, "distant-land-cache")
+        total = 0
+        for dirpath, _, files in os.walk(cache):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(dirpath, f))
+                except OSError:
+                    pass
+        if total >= 1024**3:
+            self.cache_size_var.set(f"cache on disk: {total / 1024**3:.1f} GB")
+        elif total > 0:
+            self.cache_size_var.set(f"cache on disk: {total / 1024**2:.0f} MB")
+        else:
+            self.cache_size_var.set("cache on disk: empty")
+
+    def flush_cache(self):
+        cache = os.path.join(TOOL_DIR, "distant-land-cache")
+        if not os.path.isdir(cache) or not os.listdir(cache):
+            messagebox.showinfo("Flush cache", "The distant land cache is already empty.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - it holds cache files open.")
+            return
+        n = sum(len(files) for _, _, files in os.walk(cache))
+        if not messagebox.askyesno("Flush cache",
+                                   f"Delete the entire distant land cache ({n} files)?\n"
+                                   "The game will have no distant land until you regenerate."):
+            return
+        for entry in os.listdir(cache):
+            path = os.path.join(cache, entry)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        left = sum(len(files) for _, _, files in os.walk(cache))
+        self._log(f"cache flushed ({n - left} files deleted"
+                  + (f", {left} could not be removed" if left else "") + ")")
+        self._update_cache_size()
+        self._show_baked_info()
+
+    def _game_running(self):
+        try:
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openmw.exe", "/NH"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except OSError:
+            out = ""
+        return "openmw.exe" in out
+
+    def _write_settings_pairs(self, section, pairs, paths=None):
+        # exact-key writer under the given [Section]; default: both real
+        # settings files (distant-land sync needs generation and gameplay to
+        # agree), or an explicit target list (fog tab's per-target buttons)
+        for sp in (paths if paths is not None else self._settings_paths()):
+            with open(sp, "rb") as f:
+                raw = f.read()
+            eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
+            lines = raw.split(eol)
+            for key, value in pairs:
+                val = key + b" = " + value.encode()
+                for i, ln in enumerate(lines):
+                    if ln.split(b"=")[0].strip() == key:
+                        lines[i] = val
+                        break
+                else:
+                    for i, ln in enumerate(lines):
+                        if ln.strip() == section:
+                            lines.insert(i + 1, val)
+                            break
+                    else:
+                        lines += [section, val]
+            with open(sp, "wb") as f:
+                f.write(eol.join(lines))
+
+    # ---------- in-game distant land toggle
+    CACHE_KEY = "object paging disk cache dir"
+
+    def _settings_paths(self):
+        profile = os.path.join(os.path.dirname(self.profile_var.get()), "settings.cfg")
+        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+        paths = []
+        for p in (profile, docs):
+            if os.path.isfile(p) and p not in paths:
+                paths.append(p)
+        return paths
+
+    def _read_ingame_toggle(self):
+        paths = self._settings_paths()
+        if not paths:
+            return False
+        with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+            return self.CACHE_KEY in f.read()
+
+    # Engine defaults (settings-default.cfg / defaults.bin), MGE XE-like:
+    # near = small statics to fog range, far = medium statics twice that,
+    # very far = landmarks to the horizon.
+    CLASS_DEFAULTS = {
+        "min size near": "150", "end near": "16384",
+        "min size far": "400", "end far": "32768",
+        "min size very far": "1000", "end very far": "0",
+    }
+
+    def _save_class(self, key, var):
+        v = var.get().strip()
+        if v:
+            self.state[key] = v
+            save_state(self.state)
+
+    def _sync_settings_to_game(self):
+        # Write the chosen class settings into the real game settings.cfg
+        # files. The engine's save-load refresh (phase 3) recomputes state
+        # hashes from these same keys, so generation and gameplay MUST agree
+        # or every supercell would look stale on every load.
+        pairs = [(("distant statics " + key).encode(), var.get().strip())
+                 for key, var in self.class_vars.items() if var.get().strip()]
+        # Ship-default OFF: generation no longer force-enables distant land
+        # in-game; the cache-dir key (the enable switch) is only written when
+        # the user has ticked the toggle. Fresh installs stay stock until
+        # they opt in.
+        if self.toggle_var.get():
+            pairs.append((b"object paging disk cache dir",
+                          os.path.join(TOOL_DIR, "distant-land-cache")))
+        if not pairs:
+            return  # blank fields => generation uses the game's own values; nothing to sync
+        for p in self._settings_paths():
+            with open(p, "rb") as f:
+                raw = f.read()
+            eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
+            lines = raw.split(eol)
+            for key, value in pairs:
+                val = key + b" = " + value.encode()
+                for i, ln in enumerate(lines):
+                    # exact-key match: "object paging min size" must not hit
+                    # "object paging min size merge factor" etc.
+                    if ln.split(b"=")[0].strip() == key:
+                        lines[i] = val
+                        break
+                else:
+                    for i, ln in enumerate(lines):
+                        if ln.strip() == b"[Terrain]":
+                            lines.insert(i + 1, val)
+                            break
+                    else:
+                        lines += [b"[Terrain]", val]
+            with open(p, "wb") as f:
+                f.write(eol.join(lines))
+        synced = ", ".join(f"{k.decode()} = {v}" for k, v in pairs)
+        self._log(f"synced game settings: {synced} (generation and gameplay now match)")
+
+    def _apply_ingame_toggle(self):
+        # refuse while the game is running (it rewrites settings.cfg on exit)
+        try:
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openmw.exe", "/NH"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except OSError:
+            out = ""
+        if "openmw.exe" in out:
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - the running game would overwrite the setting on exit.")
+            self.toggle_var.set(not self.toggle_var.get())
+            return
+        enable = self.toggle_var.get()
+        # the cache lives INSIDE the app's folder: everything the app produces
+        # travels with it, and each engine's app instance owns its own cache
+        cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
+        changed = []
+        for p in self._settings_paths():
+            with open(p, "rb") as f:
+                raw = f.read()
+            eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
+            lines = [ln for ln in raw.split(eol) if self.CACHE_KEY.encode() not in ln]
+            if enable:
+                key = self.CACHE_KEY.encode()
+                new_line = key + b" = " + cache_dir.encode()
+                anchor = b"[Terrain]"
+                for i, ln in enumerate(lines):
+                    if ln.strip() == anchor:
+                        lines.insert(i + 1, new_line)
+                        break
+                else:
+                    lines += [anchor, new_line]
+            with open(p, "wb") as f:
+                f.write(eol.join(lines))
+            changed.append(p)
+        self._log(("enabled" if enable else "disabled") + " in-game distant land in: " + "; ".join(changed))
+
+    # ---------- plugin list handling
+    def load_plugins(self):
+        cfg = self.profile_var.get()
+        if not os.path.isfile(cfg):
+            messagebox.showerror("Error", f"openmw.cfg not found:\n{cfg}")
+            return
+        _, load_order, data_dirs = parse_openmw_cfg(cfg)
+        discovered = discover_plugins(data_dirs)
+        order_index = {name: i for i, name in enumerate(load_order)}
+        names = list(load_order) + sorted(n for n in discovered if n not in order_index)
+        self.plugins = [
+            {
+                "name": n,
+                "var": tk.BooleanVar(value=n in order_index),
+                "in_load_order": n in order_index,
+                "order_idx": order_index.get(n, 10_000),
+            }
+            for n in names
+        ]
+        self.state["profile_cfg"] = cfg
+        save_state(self.state)
+        self.refresh_list()
+        self.status_var.set(f"{len(load_order)} plugins in load order, "
+                            f"{len(names) - len(load_order)} extra found in data dirs.")
+
+    def refresh_list(self):
+        for w in self.inner.winfo_children():
+            w.destroy()
+        mode = self.sort_mode.get()
+        plugins = list(self.plugins)
+        if mode == "name":
+            plugins.sort(key=lambda p: p["name"].lower())
+        elif mode == "type":
+            plugins.sort(key=lambda p: (os.path.splitext(p["name"])[1].lower(), p["name"].lower()))
+        else:
+            plugins.sort(key=lambda p: (p["order_idx"], p["name"].lower()))
+        for p in plugins:
+            suffix = "" if p["in_load_order"] else "   (not in current load order)"
+            ttk.Checkbutton(self.inner, text=p["name"] + suffix, variable=p["var"]).pack(anchor="w")
+
+    def use_load_order(self):
+        for p in self.plugins:
+            p["var"].set(p["in_load_order"])
+
+    def _set_all(self, value):
+        for p in self.plugins:
+            p["var"].set(value)
+
+    # ---------- generation
+    def _selected_content(self):
+        # generation order = load order for known plugins, then extras in list order
+        ordered = sorted(self.plugins, key=lambda p: (p["order_idx"], p["name"].lower()))
+        return [p["name"] for p in ordered if p["var"].get()]
+
+    def build_scratch(self):
+        content = self._selected_content()
+        if not content:
+            raise RuntimeError("No plugins selected.")
+        scratch = os.path.join(tempfile.gettempdir(), "omw-distant-land-gen")
+        cfgdir = os.path.join(scratch, "config")
+        datadir = os.path.join(scratch, "data")
+        os.makedirs(cfgdir, exist_ok=True)
+        os.makedirs(datadir, exist_ok=True)
+
+        lines, _, _ = parse_openmw_cfg(self.profile_var.get())
+        out = [ln for ln in lines if not ln.strip().startswith("content=")]
+        out += [f"content={c}" for c in content]
+        with open(os.path.join(cfgdir, "openmw.cfg"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(out) + "\n")
+
+        # settings.cfg: copy the real one (manifest-relevant [Terrain] keys and
+        # the cache dir MUST match gameplay), override only the window
+        settings_src = os.path.join(os.path.dirname(self.profile_var.get()), "settings.cfg")
+        settings = ""
+        if os.path.isfile(settings_src):
+            with open(settings_src, "r", encoding="utf-8", errors="replace") as f:
+                settings = f.read()
+        for shortkey, var in self.class_vars.items():
+            value = var.get().strip()
+            key = "distant statics " + shortkey
+            if not value:
+                continue
+            try:
+                float(value)
+            except ValueError:
+                raise RuntimeError(f"'{key}' is not a number: {value}")
+            if shortkey.startswith("end") and 0 < float(value) < 500:
+                raise RuntimeError(
+                    f"'{key}' of {value} game units is smaller than a crate - "
+                    "this is almost certainly a typo (use plain digits, e.g. 24576, "
+                    "no thousands separators; 0 = visible to the horizon).")
+            # exact-key anchored: "min size near" must not hit other keys
+            pat = r"(?m)^" + re.escape(key) + r"\s*=\s*[0-9.]+"
+            if re.search(pat, settings):
+                settings = re.sub(pat, f"{key} = {value}", settings)
+            else:
+                settings = settings.replace(
+                    "[Terrain]", f"[Terrain]\n{key} = {value}", 1)
+            self.state[shortkey] = value
+            save_state(self.state)
+        settings = re.sub(r"window mode = \d+", "window mode = 2", settings)
+        settings = re.sub(r"resolution x = \d+", "resolution x = 640", settings)
+        settings = re.sub(r"resolution y = \d+", "resolution y = 480", settings)
+        with open(os.path.join(cfgdir, "settings.cfg"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(settings)
+
+        # Option-2 semantics (Karl, 2026-07-13): the cache ALWAYS lives in the
+        # folder of the app instance that runs the generation. Generate forces
+        # the scratch config to this app's cache and syncs the game settings
+        # to match - whichever engine's app you bake from owns the result.
+        self.cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
+        pat = r"(?m)^object paging disk cache dir\s*=.*$"
+        if re.search(pat, settings):
+            settings = re.sub(pat, "object paging disk cache dir = " + self.cache_dir.replace(chr(92), chr(92) * 2), settings)
+        else:
+            settings = settings.replace("[Terrain]", "[Terrain]" + chr(10)
+                                        + "object paging disk cache dir = " + self.cache_dir, 1)
+        with open(os.path.join(cfgdir, "settings.cfg"), "w", encoding="utf-8", newline=chr(10)) as f:
+            f.write(settings)
+        return scratch
+
+    def generate(self):
+        try:
+            self.scratch = self.build_scratch()
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Error", str(e))
+            return
+        if not os.path.isfile(self.engine_exe):
+            messagebox.showerror("Error", "openmw.exe not found. Place the 'Distant Land Generator' "
+                                          "folder inside your OpenMW folder (next to openmw.exe).")
+            return
+        # A full-world mge-exact bake is small (measured ~0.6 GB at default
+        # classes); warn only when the drive is genuinely tight.
+        try:
+            free_gb = shutil.disk_usage(os.path.dirname(self.cache_dir)).free / 1024**3
+            if free_gb < 5:
+                if not messagebox.askyesno(
+                        "Low disk space",
+                        f"The distant land folder's drive has {free_gb:.1f} GB free.\n\n"
+                        "A full-world generation needs roughly 1-2 GB. If space runs out, some areas "
+                        "will be missing until you free space and generate again.\n\nStart anyway?"):
+                    self.status_var.set("Generation cancelled (low disk space).")
+                    return
+        except OSError:
+            pass
+        # Generation and gameplay must agree on the class settings (the
+        # engine's state hashes fold them in). Couple them: write the chosen
+        # values into the real game settings.cfg so they can never drift.
+        self._sync_settings_to_game()
+        # v9: generation runs through the STANDALONE tool (no game boot, no
+        # window, no frame clock - the freeze class cannot occur). It must
+        # sit beside the engine exe (it shares the engine's DLLs); the app
+        # ships a bundled copy and installs/updates it there automatically.
+        tool = os.path.join(os.path.dirname(self.engine_exe), "openmw-distantlandtool.exe")
+        bundled = os.path.join(TOOL_DIR, "openmw-distantlandtool.exe")
+        if os.path.isfile(bundled):
+            try:
+                def sha(p):
+                    with open(p, "rb") as f:
+                        return hashlib.sha256(f.read()).hexdigest()
+                if not os.path.isfile(tool) or sha(tool) != sha(bundled):
+                    shutil.copy2(bundled, tool)
+                    self._log("installed bundled openmw-distantlandtool.exe beside openmw.exe")
+            except OSError as e:
+                self._log(f"could not install bundled generator tool: {e}")
+        if not os.path.isfile(tool):
+            messagebox.showerror("Error", "generator tool not found: " + tool)
+            return
+        logpath = os.path.join(self.scratch, "config", "openmw-distantlandtool.log")
+        try:
+            os.remove(logpath)
+        except OSError:
+            pass
+        cmd = [tool, "--distant-statics",
+               "--config", os.path.join(self.scratch, "config"), "--replace", "config",
+               "--user-data", os.path.join(self.scratch, "data")]
+        self.proc = subprocess.Popen(cmd, cwd=os.path.dirname(self.engine_exe),
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.gen_btn.config(state="disabled")
+        self.stop_btn.config(state="normal")
+        self.status_var.set("Generation starting...")
+        self._log(f"launched: {' '.join(cmd)}")
+        threading.Thread(target=self._watch, args=(logpath,), daemon=True).start()
+
+    def _watch(self, logpath):
+        # Liveness is judged by the LOG ADVANCING over time (size delta),
+        # never by the process merely existing - a deadlocked engine holds
+        # its RAM and its log forever. If the log freezes for 90s the GUI
+        # says so plainly instead of sitting on "Engine starting...".
+        pat = re.compile(r"Distant land generation: (\d+)/(\d+)")
+        done_pat = re.compile(r"Distant land generation complete")
+        last_size = 0
+        last_growth = time.monotonic()
+        started = time.monotonic()
+        cache_cur = os.path.join(self.cache_dir, "distant-statics")
+        size_txt = ""
+        last_measure = 0.0
+        n = total = 0
+        while self.proc and self.proc.poll() is None:
+            chunk = ""
+            try:
+                size_now = os.path.getsize(logpath)
+                if size_now != last_size:
+                    with open(logpath, "r", encoding="utf-8", errors="replace") as f:
+                        f.seek(last_size if size_now >= last_size else 0)
+                        chunk = f.read()
+                        last_size = f.tell()
+                    last_growth = time.monotonic()
+            except OSError:
+                pass
+            for line in chunk.splitlines():
+                m = pat.search(line)
+                if m:
+                    n, total = int(m.group(1)), int(m.group(2))
+                if done_pat.search(line):
+                    self.root.after(0, self.status_var.set, "Generation complete - finishing up.")
+            # No projection: per-point cost falls ~3x over the run, so linear
+            # extrapolation from early points is misleading (it once read
+            # ~102 GB for a ~25 GB bake). Report only facts: bytes written,
+            # and a warning when the drive is ACTUALLY low.
+            if n and total and time.monotonic() - last_measure > 10:
+                last_measure = time.monotonic()
+                try:
+                    gb = sum(e.stat().st_size for e in os.scandir(cache_cur)) / 1024**3
+                    size_txt = f" - {gb:.2f} GB written"
+                    free_gb = shutil.disk_usage(cache_cur).free / 1024**3
+                    if free_gb < 10:
+                        size_txt += f" - WARNING: only {free_gb:.1f} GB free on the cache drive!"
+                except OSError:
+                    pass
+            if n:
+                self.root.after(0, self._set_progress, n, total, size_txt)
+            stalled = time.monotonic() - last_growth
+            if stalled > 90:
+                self.root.after(0, self.status_var.set,
+                                f"ENGINE FROZEN: no log activity for {int(stalled)}s - "
+                                "press Stop and Generate to retry (generation resumes).")
+            elif stalled > 20 and self.progress["value"] == 0:
+                elapsed = int(time.monotonic() - started)
+                self.root.after(0, self.status_var.set,
+                                f"Engine loading... alive, log active {int(stalled)}s ago ({elapsed}s total; "
+                                "content loading takes a minute before the progress bar moves)")
+            threading.Event().wait(2.0)
+        rc = self.proc.returncode if self.proc else None
+        self.root.after(0, self._finished, rc)
+
+    def _set_progress(self, n, total, size_txt=""):
+        self.progress.config(maximum=total, value=n)
+        self.status_var.set(f"Generating: {n}/{total} supercells{size_txt}")
+
+    def _finished(self, rc):
+        self.gen_btn.config(state="normal")
+        self.stop_btn.config(state="disabled")
+        self._update_cache_size()
+        # Plain-language verdict from the LOG content; the numeric exit code
+        # (OS process protocol: 0 = ended normally) goes to the log pane only.
+        completed = False
+        disk_failed = False
+        try:
+            logpath = os.path.join(self.scratch, "config", "openmw-distantlandtool.log")
+            with open(logpath, "r", encoding="utf-8", errors="replace") as f:
+                logtext = f.read()
+            completed = "Distant land generation complete" in logtext
+            disk_failed = "Distant land generation FAILED" in logtext
+            # A pre-mge-exact tool silently IGNORES --distant-statics and
+            # runs the retired streaming bake instead (observed 2026-07-13:
+            # 4.9 GB of wrong-format cache). The supercell mode always logs
+            # its kickoff line; its absence means the tool is stale.
+            if (completed or disk_failed) and "Distant statics generation" not in logtext:
+                self.status_var.set("WRONG TOOL: openmw-distantlandtool.exe beside openmw.exe is an old "
+                                    "version that ignores the distant-statics mode. Replace it with this "
+                                    "app's bundled copy and press Generate again.")
+                self._log("stale tool detected: log has no 'Distant statics generation' kickoff line")
+                return
+        except (OSError, TypeError):
+            pass
+        if disk_failed:
+            self.status_var.set("Generation INCOMPLETE - some chunks could not be saved, most likely "
+                                "the disk is full. Free up space and press Generate to fill the gaps.")
+        elif completed:
+            if self.toggle_var.get():
+                self.status_var.set("Generation COMPLETE - the whole world is baked. "
+                                    "You can close this tool and play.")
+            else:
+                self.status_var.set("Generation COMPLETE - but distant land is currently OFF "
+                                    "in-game. Tick 'Distant land enabled in-game' to activate it.")
+        elif rc == 0:
+            self.status_var.set("Engine closed before finishing (stopped or interrupted). "
+                                "Generation is resumable - press Generate to continue.")
+        else:
+            self.status_var.set(f"Engine CRASHED (exit code {rc}). Check View warnings; "
+                                "generation is resumable - press Generate to retry.")
+        self._log(f"engine exited with code {rc} ({'complete' if completed else 'not complete'})")
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            self._log("stop requested")
+
+    def view_warnings(self):
+        if not self.scratch:
+            return
+        logpath = os.path.join(self.scratch, "config", "openmw.log")
+        try:
+            with open(logpath, "r", encoding="utf-8", errors="replace") as f:
+                warn = [ln for ln in f if " W] " in ln or " E] " in ln]
+        except OSError:
+            warn = []
+        win = tk.Toplevel(self.root)
+        win.title(f"Warnings from last run ({len(warn)})")
+        win.geometry("820x400")
+        text = tk.Text(win, font=("Consolas", 8))
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", "".join(warn[-2000:]) or "No warnings.")
+        text.config(state="disabled")
+
+    def _log(self, msg):
+        self.logbox.config(state="normal")
+        self.logbox.insert("end", msg + "\n")
+        self.logbox.see("end")
+        self.logbox.config(state="disabled")
+
+
+def _enable_dpi_awareness():
+    # Opt out of Windows DPI virtualization (which just blurs the whole
+    # window at >100% scaling); with this, Tk sees the true DPI and the
+    # sizing code above scales the layout crisply instead.
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "OpenMW.GraphicsExtender")
+        except (AttributeError, OSError):
+            pass
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def main():
+    _enable_dpi_awareness()
+    if "--dry-run" in sys.argv:
+        # headless self-test: build the scratch config and print the command
+        root = tk.Tk()
+        root.withdraw()
+        gui = GeneratorGUI(root)
+        scratch = gui.build_scratch()
+        print("scratch:", scratch)
+        print("content lines:", len(gui._selected_content()))
+        print("cmd:", os.path.join(os.path.dirname(gui.engine_exe), "openmw-distantlandtool.exe"),
+              "--distant-statics --config", os.path.join(scratch, "config"),
+              "--replace config --user-data", os.path.join(scratch, "data"))
+        return
+    root = tk.Tk()
+    GeneratorGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

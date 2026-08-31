@@ -9,3 +9,7 @@ __pycache__/
 
 # Per-machine app state (paths, last-used values), not source.
 distant_land_generator.json
+
+# Old PyInstaller intermediate (July build wrote its workpath here).
+_build_work/OpenMW Graphics Extender/
+_build_work/OpenMW Graphics Extender RP/

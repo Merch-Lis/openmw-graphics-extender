@@ -1,0 +1,11 @@
+# Build products - regenerable from the specs below; the exes ship in the
+# release packages, never from here.
+_build_dist/
+_build_dist_rp/
+_build_work/build/
+_internal/
+__pycache__/
+*.exe
+
+# Per-machine app state (paths, last-used values), not source.
+distant_land_generator.json

@@ -1,0 +1,3 @@
+# Byte-exact always: patch files and shipped sources must never have
+# their line endings rewritten by git.
+* -text

@@ -523,8 +523,9 @@ class GeneratorGUI:
         )).pack(anchor="w", padx=6, pady=2)
         self._shadowfade_read_current()
 
-        # --- water tab: every water option in one place - waves, caustics,
-        # and the underwater depth murk.
+        # --- water tab: the install-level water options - waves and
+        # caustics. The underwater murk belongs to the underwater-effects
+        # mod and is configured in its in-game script menu.
         # Same mechanism as the cloud-shadow fade: these rewrite option lines
         # in the installed water shader (resources/shaders/compatibility/
         # mge_water_data.glsl) because a stock (Redux Plus) engine cannot
@@ -586,42 +587,8 @@ class GeneratorGUI:
         self.caustics_status_var = tk.StringVar(value="")
         ttk.Label(caustf, textvariable=self.caustics_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
-        murkf = ttk.LabelFrame(tab_water, text="Underwater depth murk")
-        murkf.pack(fill="x", padx=8, pady=8)
-        ttk.Label(murkf, justify="left", text=(
-            "The water thickens as you dive, so depth reads as depth instead of every\nlevel looking alike. Weather and night-eye adjust how far you can see; those\ntwo are fed by the water script, whose own options are in the game's\nOptions > Scripts page. Off = the frame passes through untouched."
-        )).pack(anchor="w", padx=6, pady=2)
-        self.murk_on_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(murkf, text="Depth murk",
-                        variable=self.murk_on_var).pack(anchor="w", padx=6, pady=2)
-        self.murk_interiors_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(murkf, text="Apply in interiors",
-                        variable=self.murk_interiors_var).pack(anchor="w", padx=6, pady=2)
-        mvals = ttk.Frame(murkf)
-        mvals.pack(fill="x", padx=4, pady=4)
-        self.murk_vars = {}
-        for row, col, key, label, default in (
-                (0, 0, "uMurkStrength", "Strength", "1.0"),
-                (0, 1, "uMurkDepth", "Full-murk depth", "600.0"),
-                (1, 0, "uMurkFalloff", "Distance falloff", "1.0")):
-            ttk.Label(mvals, text=label).grid(row=row, column=3 * col, sticky="e", padx=(8, 2))
-            var = tk.StringVar(value=default)
-            self.murk_vars[key] = var
-            ttk.Spinbox(mvals, textvariable=var, width=8, from_=0, to=100000,
-                        increment=0.05).grid(row=row, column=3 * col + 1, padx=2)
-            ttk.Button(mvals, text="Default", width=7,
-                       command=lambda k=key, d=default: self.murk_vars[k].set(d)).grid(
-                row=row, column=3 * col + 2, padx=(2, 8))
-        murkbtns = ttk.Frame(murkf)
-        murkbtns.pack(fill="x", pady=4)
-        ttk.Button(murkbtns, text="Apply to this OpenMW install",
-                   command=self.apply_murk).pack(side="left", padx=4)
-        self.murk_status_var = tk.StringVar(value="")
-        ttk.Label(murkf, textvariable=self.murk_status_var,
-                  justify="left").pack(anchor="w", padx=6, pady=2)
-
         ttk.Label(tab_water, justify="left", text=(
-            "Waves and caustics change option lines in the installed water shader\n(resources/shaders/compatibility/mge_water_data.glsl); the murk changes the\npass's own defaults (resources/vfs/shaders/MGE_Water_Murk.omwfx). Nothing else\nin either file is touched. Updating the pack resets these - just re-apply.\nTakes effect next game start."
+            "These change option lines in the installed water shader (resources/\nshaders/compatibility/mge_water_data.glsl), nothing else in it. Updating the\nshader pack resets these choices - just re-apply. Takes effect next game\nstart. The underwater murk has its own options in the game: Options >\nScripts."
         )).pack(anchor="w", padx=12, pady=4)
         self._water_read_current()
 
@@ -966,8 +933,7 @@ class GeneratorGUI:
                   + " written to the installed lighting_util.glsl "
                   + "(takes effect next game start)")
 
-    # ---------- water tab: water-shader switches, caustics constants and
-    # the underwater murk pass's own defaults.
+    # ---------- water tab: water-shader switches and caustics constants.
     # Rewrites option lines in the installed water shader, byte-preserving
     # everything else (the cloud-shadow-fade pattern). Regexes anchor on the
     # exact names; a pack older than this app fails loudly, never silently.
@@ -984,25 +950,6 @@ class GeneratorGUI:
     def _caustic_re(key):
         return re.compile(rb"^(const float MGE_CAUSTIC_" + key.encode()
                           + rb"\s*=\s*)([0-9.]+)(\s*;)", re.M)
-
-    # The murk pass ships inside the install - it is a VFS shader, loaded from
-    # any data directory (components/fx/technique.cpp) - so its defaults are
-    # edited in place exactly as the caustics constants are.
-    MURK_KEYS = ("uMurkStrength", "uMurkDepth", "uMurkFalloff")
-
-    @staticmethod
-    def _murk_float_re(key):
-        return re.compile(rb"(uniform_float " + key.encode()
-                          + rb"\s*\{\s*default = )([0-9.]+)(;)")
-
-    @staticmethod
-    def _murk_bool_re(key):
-        return re.compile(rb"(uniform_bool " + key.encode()
-                          + rb"\s*\{\s*default = )(true|false)(;)")
-
-    def _murk_shader_path(self):
-        return os.path.join(os.path.dirname(self.engine_exe), "resources",
-                            "vfs", "shaders", "MGE_Water_Murk.omwfx")
 
     def _water_shader_path(self):
         return os.path.join(os.path.dirname(self.engine_exe), "resources",
@@ -1049,182 +996,7 @@ class GeneratorGUI:
         self.water_status_var.set(status)
         self.caustics_status_var.set(
             "Current install: caustics " + ("ON" if vals["CAUSTICS"] else "OFF"))
-        self._murk_read_current()
         return True
-
-    def _murk_read_current(self):
-        try:
-            with open(self._murk_shader_path(), "rb") as f:
-                data = f.read()
-        except OSError:
-            self.murk_status_var.set(
-                "MGE_Water_Murk.omwfx not found in this install - update the\n"
-                "engine package; the murk pass ships with it.")
-            return False
-        for key in self.MURK_KEYS:
-            m = self._murk_float_re(key).search(data)
-            if m:
-                self.murk_vars[key].set(m.group(2).decode())
-        on = self._murk_bool_re("uEnabled").search(data)
-        inter = self._murk_bool_re("uMurkInteriors").search(data)
-        if on:
-            self.murk_on_var.set(on.group(2) == b"true")
-        if inter:
-            self.murk_interiors_var.set(inter.group(2) == b"true")
-        self.murk_status_var.set(
-            "Current install: murk " + ("ON" if self.murk_on_var.get() else "OFF")
-            + ". Needs MGE_Water_Murk in the post chain to render.")
-        return True
-
-    def apply_murk(self):
-        if self._game_running():
-            messagebox.showwarning("Game running",
-                                   "Close OpenMW first - shaders are read at startup only.")
-            return
-        path = self._murk_shader_path()
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            messagebox.showerror("Error", "MGE_Water_Murk.omwfx not found in this "
-                                 "install:\n" + path)
-            return
-        subs = [(self._murk_bool_re("uEnabled"),
-                 b"true" if self.murk_on_var.get() else b"false"),
-                (self._murk_bool_re("uMurkInteriors"),
-                 b"true" if self.murk_interiors_var.get() else b"false")]
-        for key in self.MURK_KEYS:
-            raw = self.murk_vars[key].get().strip()
-            try:
-                val = float(raw)
-            except ValueError:
-                messagebox.showerror("Error", "Murk values must be numbers "
-                                     + "(check " + key + ").")
-                return
-            if val < 0:
-                messagebox.showerror("Error", "Murk values cannot be negative.")
-                return
-            txt = "%g" % val
-            if "." not in txt and "e" not in txt:
-                txt += ".0"
-            subs.append((self._murk_float_re(key), txt.encode()))
-        out = data
-        for rx, valb in subs:
-            new, n = rx.subn(lambda m, v=valb: m.group(1) + v + m.group(3),
-                             out, count=1)
-            if n != 1:
-                messagebox.showerror("Error", "Could not find the option line for one "
-                                     "of the murk values - the pass is older than "
-                                     "this app; update the engine package first.")
-                return
-            out = new
-        try:
-            with open(path, "wb") as f:
-                f.write(out)
-        except OSError as e:
-            messagebox.showerror("Error", "Could not write the murk pass:\n" + str(e))
-            return
-        self._murk_read_current()
-        self._log("murk " + ("ON" if self.murk_on_var.get() else "OFF")
-                  + " with " + ", ".join(k + "=" + self.murk_vars[k].get()
-                                         for k in self.MURK_KEYS)
-                  + " written to MGE_Water_Murk.omwfx "
-                  + "(takes effect next game start)")
-
-    def _water_rewrite(self, subs):
-        # Apply (regex, value-bytes) pairs to the installed water shader.
-        # Every regex must match exactly once or nothing is written.
-        path = self._water_shader_path()
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            messagebox.showerror("Error", "Installed water shader not found:\n" + path)
-            return False
-        new = data
-        for rx, val in subs:
-            repl = rb"\g<1>" + val + (rb"\g<3>" if rx.groups >= 3 else b"")
-            new, n = rx.subn(repl, new)
-            if n != 1:
-                messagebox.showerror(
-                    "Error",
-                    "An option line was not found exactly once in\n" + path
-                    + "\nThe shader pack is older than this app; update the pack first.")
-                return False
-        if new != data:
-            with open(path, "wb") as f:
-                f.write(new)
-        return True
-
-    def apply_water_waves(self):
-        if self._game_running():
-            messagebox.showwarning("Game running",
-                                   "Close OpenMW first - shaders are read at startup only.")
-            return
-        waves = self.water_waves_var.get()
-        disp = self.water_disp_var.get() if TIER != "redux-plus" else False
-        if disp and not waves:
-            messagebox.showerror("Error",
-                                 "Displaced wave geometry needs the wave shapes on -\n"
-                                 "tick the wave shapes box as well.")
-            return
-        def onoff(b):
-            return b"1" if b else b"0"
-        subs = [
-            (self.WATER_SWITCH_RES["SHAPES"], onoff(waves)),
-            (self.WATER_SWITCH_RES["RAYMARCH"], onoff(waves)),
-            (self.WATER_SWITCH_RES["FOAM"], onoff(self.water_foam_var.get())),
-        ]
-        if TIER != "redux-plus":
-            subs.append((self.WATER_SWITCH_RES["DISPLACE"], onoff(disp)))
-        if not self._water_rewrite(subs):
-            return
-        if TIER != "redux-plus":
-            # the engine half of displaced geometry: the settings.cfg key the
-            # patched exe reads at load (a stock exe has no reader for it)
-            self._write_settings_pairs(b"[Water]",
-                                       [(b"displaced wave geometry",
-                                         "true" if disp else "false")])
-        self._water_read_current()
-        msg = ("water: waves " + ("ON" if waves else "OFF")
-               + ", foam " + ("ON" if self.water_foam_var.get() else "OFF"))
-        if TIER != "redux-plus":
-            msg += (", displaced geometry " + ("ON" if disp else "OFF")
-                    + " written to the installed mge_water_data.glsl + settings.cfg")
-        else:
-            msg += " written to the installed mge_water_data.glsl"
-        self._log(msg + " (takes effect next game start)")
-
-    def apply_caustics(self):
-        if self._game_running():
-            messagebox.showwarning("Game running",
-                                   "Close OpenMW first - shaders are read at startup only.")
-            return
-        subs = [(self.WATER_SWITCH_RES["CAUSTICS"],
-                 b"1" if self.caustics_on_var.get() else b"0")]
-        for key in self.CAUSTIC_KEYS:
-            raw = self.caustic_vars[key].get().strip()
-            try:
-                val = float(raw)
-            except ValueError:
-                messagebox.showerror("Error", "Caustic values must be numbers "
-                                     + "(check " + key.lower() + ").")
-                return
-            if val < 0:
-                messagebox.showerror("Error", "Caustic values cannot be negative.")
-                return
-            txt = "%g" % val
-            if "." not in txt and "e" not in txt:
-                txt += ".0"   # keep the shader literal a float
-            subs.append((self._caustic_re(key), txt.encode()))
-        if not self._water_rewrite(subs):
-            return
-        self._water_read_current()
-        self._log("caustics " + ("ON" if self.caustics_on_var.get() else "OFF")
-                  + " with " + ", ".join(k.lower() + "=" + self.caustic_vars[k].get()
-                                         for k in self.CAUSTIC_KEYS)
-                  + " written to the installed mge_water_data.glsl "
-                  + "(takes effect next game start)")
 
     def _migrate_legacy_profile_cfg(self):
         # Pre-Paths-tab states carried only profile_cfg; if it points inside

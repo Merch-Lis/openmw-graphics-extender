@@ -998,6 +998,101 @@ class GeneratorGUI:
             "Current install: caustics " + ("ON" if vals["CAUSTICS"] else "OFF"))
         return True
 
+    def _water_rewrite(self, subs):
+        # Apply (regex, value-bytes) pairs to the installed water shader.
+        # Every regex must match exactly once or nothing is written.
+        path = self._water_shader_path()
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            messagebox.showerror("Error", "Installed water shader not found:\n" + path)
+            return False
+        new = data
+        for rx, val in subs:
+            repl = rb"\g<1>" + val + (rb"\g<3>" if rx.groups >= 3 else b"")
+            new, n = rx.subn(repl, new)
+            if n != 1:
+                messagebox.showerror(
+                    "Error",
+                    "An option line was not found exactly once in\n" + path
+                    + "\nThe shader pack is older than this app; update the pack first.")
+                return False
+        if new != data:
+            with open(path, "wb") as f:
+                f.write(new)
+        return True
+
+    def apply_water_waves(self):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - shaders are read at startup only.")
+            return
+        waves = self.water_waves_var.get()
+        disp = self.water_disp_var.get() if TIER != "redux-plus" else False
+        if disp and not waves:
+            messagebox.showerror("Error",
+                                 "Displaced wave geometry needs the wave shapes on -\n"
+                                 "tick the wave shapes box as well.")
+            return
+        def onoff(b):
+            return b"1" if b else b"0"
+        subs = [
+            (self.WATER_SWITCH_RES["SHAPES"], onoff(waves)),
+            (self.WATER_SWITCH_RES["RAYMARCH"], onoff(waves)),
+            (self.WATER_SWITCH_RES["FOAM"], onoff(self.water_foam_var.get())),
+        ]
+        if TIER != "redux-plus":
+            subs.append((self.WATER_SWITCH_RES["DISPLACE"], onoff(disp)))
+        if not self._water_rewrite(subs):
+            return
+        if TIER != "redux-plus":
+            # the engine half of displaced geometry: the settings.cfg key the
+            # patched exe reads at load (a stock exe has no reader for it)
+            self._write_settings_pairs(b"[Water]",
+                                       [(b"displaced wave geometry",
+                                         "true" if disp else "false")])
+        self._water_read_current()
+        msg = ("water: waves " + ("ON" if waves else "OFF")
+               + ", foam " + ("ON" if self.water_foam_var.get() else "OFF"))
+        if TIER != "redux-plus":
+            msg += (", displaced geometry " + ("ON" if disp else "OFF")
+                    + " written to the installed mge_water_data.glsl + settings.cfg")
+        else:
+            msg += " written to the installed mge_water_data.glsl"
+        self._log(msg + " (takes effect next game start)")
+
+    def apply_caustics(self):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - shaders are read at startup only.")
+            return
+        subs = [(self.WATER_SWITCH_RES["CAUSTICS"],
+                 b"1" if self.caustics_on_var.get() else b"0")]
+        for key in self.CAUSTIC_KEYS:
+            raw = self.caustic_vars[key].get().strip()
+            try:
+                val = float(raw)
+            except ValueError:
+                messagebox.showerror("Error", "Caustic values must be numbers "
+                                     + "(check " + key.lower() + ").")
+                return
+            if val < 0:
+                messagebox.showerror("Error", "Caustic values cannot be negative.")
+                return
+            txt = "%g" % val
+            if "." not in txt and "e" not in txt:
+                txt += ".0"   # keep the shader literal a float
+            subs.append((self._caustic_re(key), txt.encode()))
+        if not self._water_rewrite(subs):
+            return
+        self._water_read_current()
+        self._log("caustics " + ("ON" if self.caustics_on_var.get() else "OFF")
+                  + " with " + ", ".join(k.lower() + "=" + self.caustic_vars[k].get()
+                                         for k in self.CAUSTIC_KEYS)
+                  + " written to the installed mge_water_data.glsl "
+                  + "(takes effect next game start)")
+
     def _migrate_legacy_profile_cfg(self):
         # Pre-Paths-tab states carried only profile_cfg; if it points inside
         # an MO2 profiles tree, adopt that MO2 install + profile so the

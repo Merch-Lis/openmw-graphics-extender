@@ -397,17 +397,19 @@ class GeneratorGUI:
                    command=lambda: self.midrange_var.set("0.01")).pack(side="left", padx=2)
         ttk.Button(midrow, text="Apply now", command=self.apply_midrange).pack(side="left", padx=8)
         thrrow = ttk.Frame(runf)
-        thrrow.pack(fill="x", padx=4, pady=(2, 2))
-        ttk.Label(thrrow, text="Distant chunk read threads (background workers that read "
-                               "generated chunks off disk; match your core count. Building "
-                               "chunks stays single-threaded, so more threads only speed up "
-                               "loading):").pack(side="left")
+        thrrow.pack(fill="x", padx=4, pady=(6, 2))
+        ttk.Label(thrrow, text="Distant chunk read threads",
+                  style="FieldLabel.TLabel").pack(side="left")
         self.threads_var = tk.StringVar(value="4")
-        ttk.Spinbox(thrrow, textvariable=self.threads_var, width=5, from_=1, to=16,
-                    increment=1).pack(side="left", padx=4)
+        ttk.Combobox(thrrow, textvariable=self.threads_var, width=5, state="readonly",
+                     values=[str(n) for n in range(1, 9)]).pack(side="left", padx=6)
         ttk.Button(thrrow, text="Default", width=7,
                    command=lambda: self.threads_var.set("4")).pack(side="left", padx=2)
         ttk.Button(thrrow, text="Apply now", command=self.apply_threads).pack(side="left", padx=8)
+        ttk.Label(runf, justify="left", text=(
+            "How many pieces of generated distant land are read from disk at once after a\n"
+            "load: higher = quicker DL load, but uses more processing power.")).pack(
+            anchor="w", padx=4, pady=(0, 2))
         self._threads_read_current()
         self.progress = ttk.Progressbar(runf, mode="determinate")
         self.progress.pack(fill="x", padx=4, pady=4)
@@ -1665,10 +1667,10 @@ class GeneratorGUI:
     def apply_threads(self):
         try:
             n = int(self.threads_var.get())
-            if not 1 <= n <= 16:
+            if not 1 <= n <= 8:
                 raise ValueError
         except ValueError:
-            messagebox.showerror("Error", "Read threads must be a whole number from 1 to 16 "
+            messagebox.showerror("Error", "Read threads must be a whole number from 1 to 8 "
                                           "(default 4).")
             return
         if self._game_running():

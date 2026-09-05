@@ -589,26 +589,20 @@ class GeneratorGUI:
         self.shadow_detail_vars = {}
         for key, label, hint, values in (
                 ("shadow map resolution", "Shadow map size",
-                 "Shadows are drawn into an off-screen picture first, and this is\n"
-                 "how many pixels that picture has. More pixels means each one\n"
-                 "covers less ground, so shadow outlines come out clean instead of\n"
-                 "stair-stepped and stop crawling as you move. Each step up costs\n"
-                 "four times the video memory and work.",
+                 "The resolution shadows are drawn at: higher keeps their edges\n"
+                 "clean instead of stair-stepped, and costs four times as much\n"
+                 "each step up.",
                  ("1024", "2048", "4096")),
                 ("maximum shadow map distance", "Shadow distance",
-                 "How far from you things still cast shadows, in game units\n"
-                 "(a cell is 8192). Past it shadows fade out and the landscape is\n"
-                 "lit but unshadowed. A shorter distance also sharpens everything\n"
-                 "inside it, because the same picture is spread over less ground.",
+                 "How far from you shadows are drawn, in game units (a cell is\n"
+                 "8192); past it the land is lit but unshadowed. Applies to every\n"
+                 "shadow - terrain, objects, actors alike. Shorter is sharper and\n"
+                 "faster.",
                  ("2048", "4096", "8192")),
                 ("split point uniform logarithmic ratio", "Detail distribution",
-                 "The shadows are drawn in three layers that share the distance\n"
-                 "above. This sets where one layer hands over to the next. Low\n"
-                 "splits the distance evenly, so detail is spread across the whole\n"
-                 "view. High crowds the first two layers into the few steps right\n"
-                 "in front of you and leaves the third to cover everything else -\n"
-                 "which is what makes shadows go jagged a short walk away. Costs\n"
-                 "nothing either way; it only moves the detail around.",
+                 "How the three shadow layers divide that distance: low splits it\n"
+                 "evenly, high packs nearly all the detail into the few steps in\n"
+                 "front of you.",
                  ("0.0", "0.25", "0.5", "0.75", "1.0"))):
             var = tk.StringVar(value=SHADOW_DEFAULTS[key])
             self.shadow_detail_vars[key] = var

@@ -486,17 +486,21 @@ class GeneratorGUI:
         )).pack(anchor="w", padx=12, pady=4)
         self._light_read_current()
 
-        # --- post-processing precision
-        ppf = ttk.LabelFrame(tab_light, text="Post-processing precision")
-        ppf.pack(fill="x", padx=8, pady=8)
-        self.hdr_chain_var = tk.BooleanVar(value=self._read_hdr_chain())
-        ttk.Checkbutton(ppf, text="16-bit effects chain (settings.cfg: 'hdr chain')",
-                        variable=self.hdr_chain_var,
-                        command=self._apply_hdr_chain).pack(anchor="w", padx=6, pady=2)
-        ttk.Label(ppf, justify="left", text=(
-            "Renders screen effects at 16-bit instead of 8-bit, removing colour banding in fog,\n"
-            "sky and water. Slightly heavier on the GPU. Takes effect next game start."
-        )).pack(anchor="w", padx=6, pady=2)
+        # --- post-processing precision (Full only: the 16-bit chain is a
+        # fork engine capability - stock 0.51 has no fp16 post path and no
+        # reader for 'hdr chain', so on RP the option would write an inert
+        # key; hidden there like the displaced-geometry option)
+        if TIER != "redux-plus":
+            ppf = ttk.LabelFrame(tab_light, text="Post-processing precision")
+            ppf.pack(fill="x", padx=8, pady=8)
+            self.hdr_chain_var = tk.BooleanVar(value=self._read_hdr_chain())
+            ttk.Checkbutton(ppf, text="16-bit effects chain (settings.cfg: 'hdr chain')",
+                            variable=self.hdr_chain_var,
+                            command=self._apply_hdr_chain).pack(anchor="w", padx=6, pady=2)
+            ttk.Label(ppf, justify="left", text=(
+                "Renders screen effects at 16-bit instead of 8-bit, removing colour banding in fog,\n"
+                "sky and water. Slightly heavier on the GPU. Takes effect next game start."
+            )).pack(anchor="w", padx=6, pady=2)
 
         # --- shadows (cloud fade)
         shf = ttk.LabelFrame(tab_light, text="Shadows")

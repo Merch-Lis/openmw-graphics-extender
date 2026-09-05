@@ -62,18 +62,13 @@ CONTENT_EXTS = (".esm", ".esp", ".omwgame", ".omwaddon", ".omwscripts")
 BACKUP_DIR = os.path.join(TOOL_DIR, "Config backups")
 BACKUP_KEEP = 10
 
-# The shadow controls on the Lighting tab carry two sets of numbers.
-# ENGINE = what stock OpenMW does (files/settings-default.cfg): shown when the
-# key is absent, because that is what the game is actually doing until Apply
-# is pressed. RECOMMENDED = what the Default button gives, i.e. what this
-# project ships. They differ on the shadow distance: 8192 draws shadows far
-# past the point they hold up, and 2048 is both sharper and cheaper.
-SHADOW_ENGINE_DEFAULTS = {"shadow map resolution": "1024",
-                          "maximum shadow map distance": "8192",
-                          "split point uniform logarithmic ratio": "0.5"}
-SHADOW_RECOMMENDED = {"shadow map resolution": "1024",
-                      "maximum shadow map distance": "2048",
-                      "split point uniform logarithmic ratio": "0.5"}
+# Defaults for the shadow controls on the Lighting tab. These are stock
+# OpenMW's own values (files/settings-default.cfg) and also what this project
+# recommends, so one table serves both jobs: what a control shows when the key
+# is absent, and what its Default button gives.
+SHADOW_DEFAULTS = {"shadow map resolution": "1024",
+                   "maximum shadow map distance": "8192",
+                   "split point uniform logarithmic ratio": "0.5"}
 
 
 def _detect_tier():
@@ -533,23 +528,15 @@ class GeneratorGUI:
         )).pack(anchor="w", padx=12, pady=4)
         self._light_read_current()
 
-        # --- weather colours: the openmw.cfg fallback palette the port's
-        # weather look is built on. Both tiers - these are engine-standard
-        # fallback lines, and the stock-exe sky classifier needs them most.
-        palf = ttk.LabelFrame(tab_light, text="Weather colours (MGE XE palette)")
-        palf.pack(fill="x", padx=8, pady=8)
-        ttk.Label(palf, justify="left", text=(
-            "The sky, fog, sun and ambient colours this port's look was built\n"
-            "and tested on. The shaders read the weather from these colours, so\n"
-            "on Morrowind's own palette the sky estimate falls back to a rougher\n"
-            "method. Writes 190 colour lines into openmw.cfg; your Morrowind.ini\n"
-            "is not touched.")).pack(anchor="w", padx=6, pady=4)
-        palbtns = ttk.Frame(palf)
-        palbtns.pack(fill="x", pady=4)
-        ttk.Button(palbtns, text="Update OpenMW openmw.cfg",
-                   command=lambda: self.apply_palette("default")).pack(side="left", padx=4)
-        ttk.Button(palbtns, text="Update MO2 openmw.cfg",
-                   command=lambda: self.apply_palette("mo2")).pack(side="left", padx=4)
+        # --- the weather palette: the openmw.cfg fallback colours the port's
+        # weather look is built on. Both tiers - engine-standard fallback
+        # lines, and the stock-exe sky classifier needs them most. One button,
+        # writing every openmw.cfg the app knows (profile + Documents), like
+        # the mid-range and read-threads buttons do for settings.cfg.
+        palf = ttk.Frame(tab_light)
+        palf.pack(fill="x", padx=8, pady=(8, 0))
+        ttk.Button(palf, text="Apply MGE XE weather palette",
+                   command=self.apply_palette).pack(anchor="w", padx=6, pady=2)
         self.palette_status_var = tk.StringVar(value="")
         ttk.Label(palf, textvariable=self.palette_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
@@ -602,19 +589,28 @@ class GeneratorGUI:
         self.shadow_detail_vars = {}
         for key, label, hint, values in (
                 ("shadow map resolution", "Shadow map size",
-                 "Sharper shadows, heavier on the GPU. 1024 is OpenMW's default.",
+                 "Shadows are drawn into an off-screen picture first, and this is\n"
+                 "how many pixels that picture has. More pixels means each one\n"
+                 "covers less ground, so shadow outlines come out clean instead of\n"
+                 "stair-stepped and stop crawling as you move. Each step up costs\n"
+                 "four times the video memory and work.",
                  ("1024", "2048", "4096")),
                 ("maximum shadow map distance", "Shadow distance",
-                 "How far shadows are drawn. Shorter is both sharper and faster,\n"
-                 "because the same detail covers less ground. 2048 is our\n"
-                 "recommendation; OpenMW's own default is 8192.",
+                 "How far from you things still cast shadows, in game units\n"
+                 "(a cell is 8192). Past it shadows fade out and the landscape is\n"
+                 "lit but unshadowed. A shorter distance also sharpens everything\n"
+                 "inside it, because the same picture is spread over less ground.",
                  ("2048", "4096", "8192")),
                 ("split point uniform logarithmic ratio", "Detail distribution",
-                 "Where the three shadow maps divide the view. Higher packs detail\n"
-                 "right in front of you and leaves distant shadows coarse (jagged,\n"
-                 "crawling edges); lower spreads it evenly. Costs nothing either way.",
+                 "The shadows are drawn in three layers that share the distance\n"
+                 "above. This sets where one layer hands over to the next. Low\n"
+                 "splits the distance evenly, so detail is spread across the whole\n"
+                 "view. High crowds the first two layers into the few steps right\n"
+                 "in front of you and leaves the third to cover everything else -\n"
+                 "which is what makes shadows go jagged a short walk away. Costs\n"
+                 "nothing either way; it only moves the detail around.",
                  ("0.0", "0.25", "0.5", "0.75", "1.0"))):
-            var = tk.StringVar(value=SHADOW_RECOMMENDED[key])
+            var = tk.StringVar(value=SHADOW_DEFAULTS[key])
             self.shadow_detail_vars[key] = var
             line = ttk.Frame(sdf)
             line.pack(fill="x", padx=6, pady=(6, 0))
@@ -622,7 +618,7 @@ class GeneratorGUI:
             ttk.Combobox(line, textvariable=var, values=values, width=10).pack(side="left")
             ttk.Button(line, text="Default", width=7,
                        command=lambda k=key: self.shadow_detail_vars[k].set(
-                           SHADOW_RECOMMENDED[k])).pack(side="left", padx=4)
+                           SHADOW_DEFAULTS[k])).pack(side="left", padx=4)
             ttk.Label(sdf, justify="left", text=hint).pack(anchor="w", padx=(28, 6))
         sdbtns = ttk.Frame(sdf)
         sdbtns.pack(fill="x", pady=4)
@@ -1319,20 +1315,6 @@ class GeneratorGUI:
 
     # ---------- shared openmw.cfg fallback plumbing (light falloff + palette)
 
-    def _openmw_cfg_target(self, target):
-        """(paths, label) for the 'OpenMW' / 'MO2' button pair. Empty paths
-        means the file does not exist; the caller reports it."""
-        if target == "mo2":
-            pdir = self._mo2_profiles_dir()
-            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
-                return [], "MO2 profile"
-            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
-        else:
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games",
-                               "OpenMW", "openmw.cfg")
-        return ([cfg] if os.path.isfile(cfg) else []), (
-            "MO2 profile" if target == "mo2" else "OpenMW default location")
-
     @staticmethod
     def _fallback_pending(path, pairs):
         """How many of `pairs` - (full fallback key, value) - are not already
@@ -1586,31 +1568,27 @@ class GeneratorGUI:
             self.palette_status_var.set("")
             return
         pending = self._fallback_pending(cfg, self.WEATHER_PALETTE)
-        total = len(self.WEATHER_PALETTE)
         self.palette_status_var.set(
-            f"{os.path.basename(os.path.dirname(cfg))}: all {total} colours already set."
-            if pending == 0 else
-            f"{os.path.basename(os.path.dirname(cfg))}: {pending} of {total} colours differ.")
+            "MGE XE weather palette already applied." if pending == 0 else
+            "MGE XE weather palette not applied yet.")
 
-    def apply_palette(self, target):
+    def apply_palette(self):
         if self._game_running():
             messagebox.showwarning("Game running",
                                    "Close OpenMW first - these are read at startup only.")
             return
-        cfgs, where = self._openmw_cfg_target(target)
+        cfgs = self._light_cfg_paths()
         if not cfgs:
-            messagebox.showerror("Error", f"No openmw.cfg found for the {where}."
-                                 + (" Set the Mod Organizer 2 path (and pick a profile) on the "
-                                    "Paths tab first." if target == "mo2" else ""))
+            messagebox.showerror("Error", "No openmw.cfg found. Set the profile on the "
+                                          "Paths tab first.")
             return
         pending = self._fallback_pending(cfgs[0], self.WEATHER_PALETTE)
         self._write_fallback_pairs(cfgs, b"Weather_", self.WEATHER_PALETTE)
-        total = len(self.WEATHER_PALETTE)
         self.palette_status_var.set(
-            f"{where}: already up to date ({total} colours)." if pending == 0 else
-            f"{where}: {pending} of {total} colours written - takes effect next game start.")
-        self._log(f"weather palette applied to {where} openmw.cfg: "
-                  f"{pending} of {total} lines written")
+            "MGE XE weather palette already applied." if pending == 0 else
+            "MGE XE weather palette applied - takes effect next game start.")
+        self._log("weather palette applied to " + ", ".join(cfgs)
+                  + f": {pending} of {len(self.WEATHER_PALETTE)} lines written")
         self._palette_read_current()
 
     # ---------- shadow detail and distance (stock keys - both tiers)
@@ -1626,7 +1604,7 @@ class GeneratorGUI:
                 pass
         for key, var in self.shadow_detail_vars.items():
             m = re.search("^" + re.escape(key) + r"\s*=\s*(\S+)", text, re.M)
-            var.set(m.group(1) if m else SHADOW_ENGINE_DEFAULTS[key])
+            var.set(m.group(1) if m else SHADOW_DEFAULTS[key])
         if paths:
             self.shadow_detail_status_var.set("Current values loaded from " + paths[0])
 

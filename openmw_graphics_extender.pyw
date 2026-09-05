@@ -502,12 +502,12 @@ class GeneratorGUI:
         shf = ttk.LabelFrame(tab_light, text="Shadows")
         shf.pack(fill="x", padx=8, pady=8)
         ttk.Label(shf, justify="left", text=(
-            "MGE XE fades shadows under cloud cover: overcast and storm shadows run about\n"
-            "half as dark as vanilla OpenMW's. Untick for vanilla-strength shadows in every\n"
-            "weather. Clear-weather shadows are the same either way."
+            "On = shadows fade to half as dark during overcast and storm weather\n"
+            "(MGE XE-like behaviour). Off = regular shadows in every weather (base\n"
+            "OpenMW behaviour)."
         )).pack(anchor="w", padx=6, pady=2)
         self.shadowfade_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(shf, text="Fade shadows under cloud cover (MGE XE)",
+        ttk.Checkbutton(shf, text="Fade shadows under cloud cover",
                         variable=self.shadowfade_var).pack(anchor="w", padx=6, pady=2)
         shbtns = ttk.Frame(shf)
         shbtns.pack(fill="x", pady=4)
@@ -516,11 +516,6 @@ class GeneratorGUI:
         self.shadowfade_status_var = tk.StringVar(value="")
         ttk.Label(shf, textvariable=self.shadowfade_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
-        ttk.Label(shf, justify="left", text=(
-            "Changes one option line in the installed shader file (resources/shaders/\n"
-            "lib/light/lighting_util.glsl), nothing else in it. Updating the shader pack\n"
-            "resets the choice - just re-apply. Takes effect next game start."
-        )).pack(anchor="w", padx=6, pady=2)
         self._shadowfade_read_current()
 
         # --- water tab: the install-level water options - waves and
@@ -901,7 +896,7 @@ class GeneratorGUI:
         self.shadowfade_var.set(val < 0.995)
         self.shadowfade_status_var.set(
             "Current install: cloud fade "
-            + ("ON (MGE XE)" if val < 0.995 else "OFF (vanilla-strength)"))
+            + ("ON" if val < 0.995 else "OFF (vanilla-strength)"))
         return True
 
     def apply_shadowfade(self):

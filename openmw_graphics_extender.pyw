@@ -207,26 +207,23 @@ class GeneratorGUI:
         # --- tabs
         nb = ttk.Notebook(root)
         nb.pack(fill="both", expand=True, padx=4, pady=4)
-        tab_dl = ttk.Frame(nb)
-        tab_fog = ttk.Frame(nb)
-        tab_light = ttk.Frame(nb)
-        tab_water = ttk.Frame(nb)
-        tab_oego = ttk.Frame(nb)
-        tab_paths = ttk.Frame(nb)
-        nb.add(tab_dl, text="Distant Land")
-        nb.add(tab_fog, text="Fog")
-        nb.add(tab_light, text="Lighting")
-        nb.add(tab_water, text="Water")
-        nb.add(tab_oego, text="OEGO")
-        nb.add(tab_paths, text="Paths")
+        # each tab scrolls when its content outgrows the window (Karl,
+        # 2026-09-06: the Lighting tab was cut off at the screen clamp)
+        self._scroll_pages = []
+        page_dl, tab_dl = self._scrollable_tab(nb, "Distant Land")
+        page_fog, tab_fog = self._scrollable_tab(nb, "Fog")
+        _page_light, tab_light = self._scrollable_tab(nb, "Lighting")
+        _page_water, tab_water = self._scrollable_tab(nb, "Water")
+        page_oego, tab_oego = self._scrollable_tab(nb, "OEGO")
+        _page_paths, tab_paths = self._scrollable_tab(nb, "Paths")
         if TIER == "redux-plus":
             # Trimmed build: distant land and the Kart optimisations need
             # the patched engine; a stock install has neither. The frames
             # are still constructed (their widgets and reads are harmless)
             # so the rest of __init__ needs no tier branches.
-            nb.hide(tab_dl)
-            nb.hide(tab_oego)
-            nb.select(tab_fog)
+            nb.hide(page_dl)
+            nb.hide(page_oego)
+            nb.select(page_fog)
             root.title(root.title() + " (Redux Plus)")
 
         # --- OEGO tab: Kart's engine-level performance features
@@ -696,6 +693,13 @@ class GeneratorGUI:
         self._show_baked_info()
         # Content-fit window: exactly what the laid-out widgets request,
         # clamped to the screen; user can still resize/maximize freely.
+        # Each tab's canvas asks for its content's size, so the measurement
+        # below still sees the real content; past the screen clamp the tab
+        # scrolls instead of being cut off.
+        root.update_idletasks()
+        for canvas, content in self._scroll_pages:
+            canvas.configure(width=content.winfo_reqwidth(),
+                             height=content.winfo_reqheight())
         root.update_idletasks()
         fit_w = min(root.winfo_reqwidth() + int(8 * self.ui_scale),
                     int(root.winfo_screenwidth() * 0.92))
@@ -709,6 +713,51 @@ class GeneratorGUI:
                                 "inside your OpenMW folder (next to openmw.exe).")
 
     RULE_COLOUR = "#8a8a8a"
+
+    def _scrollable_tab(self, nb, title):
+        """Add a notebook tab whose content scrolls vertically when it does not
+        fit. Returns (page, content): `page` is what the notebook holds (so
+        hide/select take it), `content` is what everything packs into.
+
+        The scrollbar appears only while it is needed, and the wheel is bound
+        while the pointer is over this tab so it scrolls the tab being read
+        rather than whichever was last touched."""
+        page = ttk.Frame(nb)
+        nb.add(page, text=title)
+        style = ttk.Style(nb)
+        canvas = tk.Canvas(page, highlightthickness=0, borderwidth=0,
+                           background=style.lookup("TFrame", "background") or None)
+        bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        content = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=content, anchor="nw")
+
+        def refit(_event=None):
+            canvas.itemconfigure(window, width=canvas.winfo_width())
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            needed = content.winfo_reqheight() > canvas.winfo_height()
+            # winfo_manager(), not winfo_ismapped(): mapping lags the packing
+            # by a frame, and on a freshly raised tab that lag left the bar
+            # packed on content that already fitted
+            packed = bar.winfo_manager() == "pack"
+            if needed and not packed:
+                bar.pack(side="right", fill="y")
+            elif not needed and packed:
+                bar.pack_forget()
+                canvas.yview_moveto(0)
+
+        content.bind("<Configure>", refit)
+        canvas.bind("<Configure>", refit)
+
+        def wheel(event):
+            if content.winfo_reqheight() > canvas.winfo_height():
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        page.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
+        page.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self._scroll_pages.append((canvas, content))
+        return page, content
 
     def _section(self, parent, title, expand=False):
         """A titled group: bold heading, a rule, then the content frame.

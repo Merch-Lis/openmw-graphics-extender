@@ -961,7 +961,7 @@ class GeneratorGUI:
                             text="Displaced wave geometry",
                             variable=self.water_disp_var).pack(anchor="w", padx=6, pady=2)
             ttk.Label(parent, justify="left", text=(
-                "Displaced geometry makes the sea physically rise and fall instead of only\nshading a flat surface (original MGE XE's Dynamic Ripples). It needs the\npatched Full engine and the wave shapes above; on a stock engine it is\nignored. Also writes 'displaced wave geometry' to settings.cfg [Water]."
+                "On = real 3D waves (OpenMGE XE Full exclusive),\nOff = waves imitation by shading of a flat surface"
             )).pack(anchor="w", padx=6, pady=2)
 
     def _water_read_current(self):

@@ -600,9 +600,9 @@ class GeneratorGUI:
                  "faster.",
                  ("2048", "4096", "8192")),
                 ("split point uniform logarithmic ratio", "Detail distribution",
-                 "How the three shadow layers divide that distance: low splits it\n"
-                 "evenly, high packs nearly all the detail into the few steps in\n"
-                 "front of you.",
+                 "Shadow sharpness is a fixed budget: low spreads it evenly over\n"
+                 "everything you see, high spends nearly all of it on the ground\n"
+                 "at your feet.",
                  ("0.0", "0.25", "0.5", "0.75", "1.0"))):
             var = tk.StringVar(value=SHADOW_DEFAULTS[key])
             self.shadow_detail_vars[key] = var

@@ -366,6 +366,19 @@ class GeneratorGUI:
         ttk.Button(midrow, text="Default", width=7,
                    command=lambda: self.midrange_var.set("0.01")).pack(side="left", padx=2)
         ttk.Button(midrow, text="Apply now", command=self.apply_midrange).pack(side="left", padx=8)
+        thrrow = ttk.Frame(runf)
+        thrrow.pack(fill="x", padx=4, pady=(2, 2))
+        ttk.Label(thrrow, text="Distant chunk read threads (background workers that read "
+                               "generated chunks off disk; match your core count. Building "
+                               "chunks stays single-threaded, so more threads only speed up "
+                               "loading):").pack(side="left")
+        self.threads_var = tk.StringVar(value="4")
+        ttk.Spinbox(thrrow, textvariable=self.threads_var, width=5, from_=1, to=16,
+                    increment=1).pack(side="left", padx=4)
+        ttk.Button(thrrow, text="Default", width=7,
+                   command=lambda: self.threads_var.set("4")).pack(side="left", padx=2)
+        ttk.Button(thrrow, text="Apply now", command=self.apply_threads).pack(side="left", padx=8)
+        self._threads_read_current()
         self.progress = ttk.Progressbar(runf, mode="determinate")
         self.progress.pack(fill="x", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle. Standard usage: Load plugin list, "
@@ -486,6 +499,28 @@ class GeneratorGUI:
         )).pack(anchor="w", padx=12, pady=4)
         self._light_read_current()
 
+        # --- weather colours: the openmw.cfg fallback palette the port's
+        # weather look is built on. Both tiers - these are engine-standard
+        # fallback lines, and the stock-exe sky classifier needs them most.
+        palf = ttk.LabelFrame(tab_light, text="Weather colours (MGE XE palette)")
+        palf.pack(fill="x", padx=8, pady=8)
+        ttk.Label(palf, justify="left", text=(
+            "The sky, fog, sun and ambient colours this port's look was built\n"
+            "and tested on. The shaders read the weather from these colours, so\n"
+            "on Morrowind's own palette the sky estimate falls back to a rougher\n"
+            "method. Writes 190 colour lines into openmw.cfg; your Morrowind.ini\n"
+            "is not touched.")).pack(anchor="w", padx=6, pady=4)
+        palbtns = ttk.Frame(palf)
+        palbtns.pack(fill="x", pady=4)
+        ttk.Button(palbtns, text="Update OpenMW openmw.cfg",
+                   command=lambda: self.apply_palette("default")).pack(side="left", padx=4)
+        ttk.Button(palbtns, text="Update MO2 openmw.cfg",
+                   command=lambda: self.apply_palette("mo2")).pack(side="left", padx=4)
+        self.palette_status_var = tk.StringVar(value="")
+        ttk.Label(palf, textvariable=self.palette_status_var,
+                  justify="left").pack(anchor="w", padx=6, pady=2)
+        self._palette_read_current()
+
         # --- post-processing precision (Full only: the 16-bit chain is a
         # fork engine capability - stock 0.51 has no fp16 post path and no
         # reader for 'hdr chain', so on RP the option would write an inert
@@ -521,6 +556,49 @@ class GeneratorGUI:
         ttk.Label(shf, textvariable=self.shadowfade_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
         self._shadowfade_read_current()
+
+        # --- shadow sharpness/distance: stock OpenMW keys, so both tiers get
+        # them. Size and distance cost performance; the distribution does not -
+        # it only decides where the three shadow maps split.
+        sdf = ttk.LabelFrame(tab_light, text="Shadow detail and distance")
+        sdf.pack(fill="x", padx=8, pady=8)
+        ttk.Label(sdf, justify="left", text=(
+            "Read at game startup - close OpenMW before updating.")).pack(
+            anchor="w", padx=6, pady=(4, 0))
+        self.shadow_detail_vars = {}
+        for row, (key, label, hint, values) in enumerate((
+                ("shadow map resolution", "Shadow map size",
+                 "Sharper shadows, heavier on the GPU. 1024 is OpenMW's default.",
+                 ("1024", "2048", "4096")),
+                ("maximum shadow map distance", "Shadow distance",
+                 "How far shadows are drawn. Shorter is both sharper and faster,\n"
+                 "because the same detail covers less ground.",
+                 ("2048", "4096", "8192")),
+                ("split point uniform logarithmic ratio", "Detail distribution",
+                 "Where the three shadow maps divide the view. Higher packs detail\n"
+                 "right in front of you and leaves distant shadows coarse (jagged,\n"
+                 "crawling edges); lower spreads it evenly. Costs nothing either way.",
+                 ("0.0", "0.25", "0.5", "0.75", "1.0")))):
+            var = tk.StringVar(value=self.SHADOW_DETAIL_DEFAULTS[key])
+            self.shadow_detail_vars[key] = var
+            line = ttk.Frame(sdf)
+            line.pack(fill="x", padx=6, pady=(6, 0))
+            ttk.Label(line, text=label, width=20).pack(side="left")
+            ttk.Combobox(line, textvariable=var, values=values, width=10).pack(side="left")
+            ttk.Button(line, text="Default", width=7,
+                       command=lambda k=key: self.shadow_detail_vars[k].set(
+                           self.SHADOW_DETAIL_DEFAULTS[k])).pack(side="left", padx=4)
+            ttk.Label(sdf, justify="left", text=hint).pack(anchor="w", padx=(28, 6))
+        sdbtns = ttk.Frame(sdf)
+        sdbtns.pack(fill="x", pady=4)
+        ttk.Button(sdbtns, text="Update OpenMW settings.cfg",
+                   command=lambda: self.apply_shadow_detail("default")).pack(side="left", padx=4)
+        ttk.Button(sdbtns, text="Update MO2 settings.cfg",
+                   command=lambda: self.apply_shadow_detail("mo2")).pack(side="left", padx=4)
+        self.shadow_detail_status_var = tk.StringVar(value="")
+        ttk.Label(sdf, textvariable=self.shadow_detail_status_var,
+                  justify="left").pack(anchor="w", padx=6, pady=2)
+        self._shadow_detail_read_current()
 
         # --- water tab: the install-level water options - waves and
         # caustics. The underwater murk belongs to the underwater-effects
@@ -1191,39 +1269,410 @@ class GeneratorGUI:
             messagebox.showerror("Error", f"No openmw.cfg found for the {where}.")
             return
         pairs = [
-            ("UseConstant", "1"),
-            ("ConstantValue", self.light_vars["constant"].get().strip()),
-            ("UseLinear", "1" if lin > 0 else "0"),
-            ("LinearValue", self.light_vars["linear"].get().strip()),
-            ("UseQuadratic", "1" if quad > 0 else "0"),
-            ("QuadraticValue", self.light_vars["quadratic"].get().strip()),
+            ("LightAttenuation_UseConstant", "1"),
+            ("LightAttenuation_ConstantValue", self.light_vars["constant"].get().strip()),
+            ("LightAttenuation_UseLinear", "1" if lin > 0 else "0"),
+            ("LightAttenuation_LinearValue", self.light_vars["linear"].get().strip()),
+            ("LightAttenuation_UseQuadratic", "1" if quad > 0 else "0"),
+            ("LightAttenuation_QuadraticValue", self.light_vars["quadratic"].get().strip()),
         ]
+        self._write_fallback_pairs(cfgs, b"LightAttenuation_", pairs)
+        model = self.light_model_var.get() or "custom"
+        self.light_status_var.set(f"Updated {where} openmw.cfg ({model}): constant {con}, "
+                                  f"linear {lin}, quadratic {quad} - takes effect next game start.")
+        self._log(f"lighting applied to {where} ({model}): constant={con} linear={lin} quadratic={quad}")
+
+    # ---------- shared openmw.cfg fallback plumbing (light falloff + palette)
+
+    def _openmw_cfg_target(self, target):
+        """(paths, label) for the 'OpenMW' / 'MO2' button pair. Empty paths
+        means the file does not exist; the caller reports it."""
+        if target == "mo2":
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                return [], "MO2 profile"
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
+        else:
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games",
+                               "OpenMW", "openmw.cfg")
+        return ([cfg] if os.path.isfile(cfg) else []), (
+            "MO2 profile" if target == "mo2" else "OpenMW default location")
+
+    @staticmethod
+    def _fallback_pending(path, pairs):
+        """How many of `pairs` - (full fallback key, value) - are not already
+        present verbatim in `path`. Line-exact, so a value that is a prefix of
+        another cannot match."""
+        try:
+            with open(path, "rb") as f:
+                have = {ln.strip() for ln in f.read().splitlines()}
+        except OSError:
+            return len(pairs)
+        return sum(1 for key, value in pairs
+                   if (b"fallback=" + key.encode() + b"," + value.encode()) not in have)
+
+    def _write_fallback_pairs(self, cfgs, group, pairs):
+        """Exact-key writer for `fallback=<key>,<value>` lines, `pairs` holding
+        FULL keys: rewrite in place when the key is there, else insert beside
+        the first line of the same `group` (a key prefix, used only to keep
+        related lines together), else append. The file's own line endings are
+        kept, and a file that already matches is not rewritten."""
         for path in cfgs:
             with open(path, "rb") as f:
                 raw = f.read()
             eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
             lines = raw.split(eol)
+            before = list(lines)
             for key, value in pairs:
-                target = b"fallback=LightAttenuation_" + key.encode() + b","
+                target = b"fallback=" + key.encode() + b","
                 val = target + value.encode()
                 for i, ln in enumerate(lines):
                     if ln.startswith(target):
                         lines[i] = val
                         break
                 else:
-                    # append next to any existing LightAttenuation line, else at end
                     for i, ln in enumerate(lines):
-                        if ln.startswith(b"fallback=LightAttenuation_"):
+                        if ln.startswith(b"fallback=" + group):
                             lines.insert(i, val)
                             break
                     else:
                         lines.append(val)
-            with open(path, "wb") as f:
-                f.write(eol.join(lines))
-        model = self.light_model_var.get() or "custom"
-        self.light_status_var.set(f"Updated {where} openmw.cfg ({model}): constant {con}, "
-                                  f"linear {lin}, quadratic {quad} - takes effect next game start.")
-        self._log(f"lighting applied to {where} ({model}): constant={con} linear={lin} quadratic={quad}")
+            if lines != before:
+                with open(path, "wb") as f:
+                    f.write(eol.join(lines))
+
+    # ---------- weather palette
+
+    # The MGE XE / MGG weather palette. NOT taste: the stock-exe sky
+    # classifier in mge_fog.glsl hardcodes four of these as anchors
+    # (Clear fog/sky day, Cloudy fog/sky day) and reports zero
+    # confidence for a palette that does not land on its segments, so
+    # a user on the vanilla palette silently runs the estimator's
+    # fallback table. Ashstorm and Blight have no engine default at
+    # all - absent keys read as 0.0. Written verbatim from the
+    # reference profile; 190 lines, 10 weathers x 19 keys.
+    WEATHER_PALETTE = (
+        ("Weather_Ashstorm_Sky_Day_Color", "124,073,058"),
+        ("Weather_Ashstorm_Sky_Night_Color", "020,021,022"),
+        ("Weather_Ashstorm_Sky_Sunrise_Color", "091,056,051"),
+        ("Weather_Ashstorm_Sky_Sunset_Color", "106,055,040"),
+        ("Weather_Ashstorm_Fog_Day_Color", "124,073,058"),
+        ("Weather_Ashstorm_Fog_Night_Color", "020,021,022"),
+        ("Weather_Ashstorm_Fog_Sunrise_Color", "091,056,051"),
+        ("Weather_Ashstorm_Fog_Sunset_Color", "106,055,040"),
+        ("Weather_Ashstorm_Ambient_Day_Color", "075,049,041"),
+        ("Weather_Ashstorm_Ambient_Night_Color", "036,042,049"),
+        ("Weather_Ashstorm_Ambient_Sunrise_Color", "054,042,037"),
+        ("Weather_Ashstorm_Ambient_Sunset_Color", "048,039,035"),
+        ("Weather_Ashstorm_Sun_Day_Color", "228,139,114"),
+        ("Weather_Ashstorm_Sun_Night_Color", "054,066,074"),
+        ("Weather_Ashstorm_Sun_Sunrise_Color", "184,091,071"),
+        ("Weather_Ashstorm_Sun_Sunset_Color", "185,086,057"),
+        ("Weather_Ashstorm_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Blight_Sky_Day_Color", "087,037,037"),
+        ("Weather_Blight_Sky_Night_Color", "044,014,014"),
+        ("Weather_Blight_Sky_Sunrise_Color", "090,035,035"),
+        ("Weather_Blight_Sky_Sunset_Color", "092,033,033"),
+        ("Weather_Blight_Fog_Day_Color", "110,042,034"),
+        ("Weather_Blight_Fog_Night_Color", "044,014,014"),
+        ("Weather_Blight_Fog_Sunrise_Color", "090,035,035"),
+        ("Weather_Blight_Fog_Sunset_Color", "092,033,033"),
+        ("Weather_Blight_Ambient_Day_Color", "072,057,056"),
+        ("Weather_Blight_Ambient_Night_Color", "056,058,062"),
+        ("Weather_Blight_Ambient_Sunrise_Color", "061,040,040"),
+        ("Weather_Blight_Ambient_Sunset_Color", "061,040,040"),
+        ("Weather_Blight_Sun_Day_Color", "185,112,106"),
+        ("Weather_Blight_Sun_Night_Color", "061,091,143"),
+        ("Weather_Blight_Sun_Sunrise_Color", "180,078,078"),
+        ("Weather_Blight_Sun_Sunset_Color", "180,078,078"),
+        ("Weather_Blight_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Blizzard_Sky_Day_Color", "126,132,139"),
+        ("Weather_Blizzard_Sky_Night_Color", "027,029,031"),
+        ("Weather_Blizzard_Sky_Sunrise_Color", "091,099,106"),
+        ("Weather_Blizzard_Sky_Sunset_Color", "108,115,121"),
+        ("Weather_Blizzard_Fog_Day_Color", "127,132,137"),
+        ("Weather_Blizzard_Fog_Night_Color", "021,024,028"),
+        ("Weather_Blizzard_Fog_Sunrise_Color", "091,099,106"),
+        ("Weather_Blizzard_Fog_Sunset_Color", "108,115,121"),
+        ("Weather_Blizzard_Ambient_Day_Color", "093,096,105"),
+        ("Weather_Blizzard_Ambient_Night_Color", "053,062,070"),
+        ("Weather_Blizzard_Ambient_Sunrise_Color", "084,088,092"),
+        ("Weather_Blizzard_Ambient_Sunset_Color", "083,077,075"),
+        ("Weather_Blizzard_Sun_Day_Color", "163,169,183"),
+        ("Weather_Blizzard_Sun_Night_Color", "057,066,074"),
+        ("Weather_Blizzard_Sun_Sunrise_Color", "114,128,146"),
+        ("Weather_Blizzard_Sun_Sunset_Color", "106,114,136"),
+        ("Weather_Blizzard_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Clear_Sky_Day_Color", "134,135,137"),
+        ("Weather_Clear_Sky_Night_Color", "009,010,011"),
+        ("Weather_Clear_Sky_Sunrise_Color", "132,139,147"),
+        ("Weather_Clear_Sky_Sunset_Color", "084,087,094"),
+        ("Weather_Clear_Fog_Day_Color", "048,097,141"),
+        ("Weather_Clear_Fog_Night_Color", "009,010,011"),
+        ("Weather_Clear_Fog_Sunrise_Color", "255,189,157"),
+        ("Weather_Clear_Fog_Sunset_Color", "255,189,157"),
+        ("Weather_Clear_Ambient_Day_Color", "141,139,159"),
+        ("Weather_Clear_Ambient_Night_Color", "027,030,037"),
+        ("Weather_Clear_Ambient_Sunrise_Color", "047,066,096"),
+        ("Weather_Clear_Ambient_Sunset_Color", "068,075,096"),
+        ("Weather_Clear_Sun_Day_Color", "255,244,216"),
+        ("Weather_Clear_Sun_Night_Color", "057,064,093"),
+        ("Weather_Clear_Sun_Sunrise_Color", "242,159,119"),
+        ("Weather_Clear_Sun_Sunset_Color", "255,114,079"),
+        ("Weather_Clear_Sun_Disc_Sunset_Color", "255,189,157"),
+        ("Weather_Cloudy_Sky_Day_Color", "148,158,175"),
+        ("Weather_Cloudy_Sky_Night_Color", "009,010,011"),
+        ("Weather_Cloudy_Sky_Sunrise_Color", "145,155,160"),
+        ("Weather_Cloudy_Sky_Sunset_Color", "111,114,159"),
+        ("Weather_Cloudy_Fog_Day_Color", "200,196,187"),
+        ("Weather_Cloudy_Fog_Night_Color", "009,010,011"),
+        ("Weather_Cloudy_Fog_Sunrise_Color", "255,207,149"),
+        ("Weather_Cloudy_Fog_Sunset_Color", "255,155,106"),
+        ("Weather_Cloudy_Ambient_Day_Color", "146,143,158"),
+        ("Weather_Cloudy_Ambient_Night_Color", "012,015,021"),
+        ("Weather_Cloudy_Ambient_Sunrise_Color", "066,074,087"),
+        ("Weather_Cloudy_Ambient_Sunset_Color", "071,080,092"),
+        ("Weather_Cloudy_Sun_Day_Color", "255,236,221"),
+        ("Weather_Cloudy_Sun_Night_Color", "026,029,037"),
+        ("Weather_Cloudy_Sun_Sunrise_Color", "241,177,099"),
+        ("Weather_Cloudy_Sun_Sunset_Color", "255,089,000"),
+        ("Weather_Cloudy_Sun_Disc_Sunset_Color", "255,202,179"),
+        ("Weather_Clear_Land_Fog_Day_Depth", "0.69"),
+        ("Weather_Clear_Land_Fog_Night_Depth", "0.69"),
+        ("Weather_Cloudy_Land_Fog_Day_Depth", "0.72"),
+        ("Weather_Cloudy_Land_Fog_Night_Depth", "0.72"),
+        ("Weather_Foggy_Land_Fog_Day_Depth", "1.0"),
+        ("Weather_Foggy_Land_Fog_Night_Depth", "1.9"),
+        ("Weather_Overcast_Land_Fog_Day_Depth", "0.70"),
+        ("Weather_Overcast_Land_Fog_Night_Depth", "0.70"),
+        ("Weather_Rain_Land_Fog_Day_Depth", "0.8"),
+        ("Weather_Rain_Land_Fog_Night_Depth", "0.8"),
+        ("Weather_Thunderstorm_Land_Fog_Day_Depth", "1.0"),
+        ("Weather_Thunderstorm_Land_Fog_Night_Depth", "1.15"),
+        ("Weather_Ashstorm_Land_Fog_Day_Depth", "1.1"),
+        ("Weather_Ashstorm_Land_Fog_Night_Depth", "1.2"),
+        ("Weather_Blight_Land_Fog_Day_Depth", "1.1"),
+        ("Weather_Blight_Land_Fog_Night_Depth", "1.2"),
+        ("Weather_Snow_Land_Fog_Day_Depth", "1.0"),
+        ("Weather_Snow_Land_Fog_Night_Depth", "1.2"),
+        ("Weather_Blizzard_Land_Fog_Day_Depth", "2.8"),
+        ("Weather_Blizzard_Land_Fog_Night_Depth", "3.0"),
+        ("Weather_Foggy_Sky_Day_Color", "231,241,247"),
+        ("Weather_Foggy_Sky_Night_Color", "018,023,028"),
+        ("Weather_Foggy_Sky_Sunrise_Color", "197,190,180"),
+        ("Weather_Foggy_Sky_Sunset_Color", "142,159,176"),
+        ("Weather_Foggy_Fog_Day_Color", "165,185,197"),
+        ("Weather_Foggy_Fog_Night_Color", "022,024,025"),
+        ("Weather_Foggy_Fog_Sunrise_Color", "173,164,148"),
+        ("Weather_Foggy_Fog_Sunset_Color", "113,135,157"),
+        ("Weather_Foggy_Ambient_Day_Color", "092,109,120"),
+        ("Weather_Foggy_Ambient_Night_Color", "021,022,024"),
+        ("Weather_Foggy_Ambient_Sunrise_Color", "048,043,037"),
+        ("Weather_Foggy_Ambient_Sunset_Color", "029,053,076"),
+        ("Weather_Foggy_Sun_Day_Color", "111,131,151"),
+        ("Weather_Foggy_Sun_Night_Color", "030,033,036"),
+        ("Weather_Foggy_Sun_Sunrise_Color", "177,162,137"),
+        ("Weather_Foggy_Sun_Sunset_Color", "125,157,189"),
+        ("Weather_Foggy_Sun_Disc_Sunset_Color", "223,223,223"),
+        ("Weather_Overcast_Sky_Day_Color", "143,146,149"),
+        ("Weather_Overcast_Sky_Night_Color", "019,022,025"),
+        ("Weather_Overcast_Sky_Sunrise_Color", "097,098,099"),
+        ("Weather_Overcast_Sky_Sunset_Color", "108,115,121"),
+        ("Weather_Overcast_Fog_Day_Color", "155,167,179"),
+        ("Weather_Overcast_Fog_Night_Color", "019,022,025"),
+        ("Weather_Overcast_Fog_Sunrise_Color", "095,098,101"),
+        ("Weather_Overcast_Fog_Sunset_Color", "108,115,121"),
+        ("Weather_Overcast_Ambient_Day_Color", "093,096,105"),
+        ("Weather_Overcast_Ambient_Night_Color", "018,019,021"),
+        ("Weather_Overcast_Ambient_Sunrise_Color", "084,088,092"),
+        ("Weather_Overcast_Ambient_Sunset_Color", "083,077,075"),
+        ("Weather_Overcast_Sun_Day_Color", "163,169,183"),
+        ("Weather_Overcast_Sun_Night_Color", "001,003,011"),
+        ("Weather_Overcast_Sun_Sunrise_Color", "087,125,163"),
+        ("Weather_Overcast_Sun_Sunset_Color", "085,103,157"),
+        ("Weather_Overcast_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Rain_Sky_Day_Color", "116,120,122"),
+        ("Weather_Rain_Sky_Night_Color", "018,019,020"),
+        ("Weather_Rain_Sky_Sunrise_Color", "071,074,075"),
+        ("Weather_Rain_Sky_Sunset_Color", "073,073,073"),
+        ("Weather_Rain_Fog_Day_Color", "104,122,131"),
+        ("Weather_Rain_Fog_Night_Color", "024,025,026"),
+        ("Weather_Rain_Fog_Sunrise_Color", "071,074,075"),
+        ("Weather_Rain_Fog_Sunset_Color", "073,073,073"),
+        ("Weather_Rain_Ambient_Day_Color", "105,110,113"),
+        ("Weather_Rain_Ambient_Night_Color", "015,015,017"),
+        ("Weather_Rain_Ambient_Sunrise_Color", "097,090,088"),
+        ("Weather_Rain_Ambient_Sunset_Color", "088,097,097"),
+        ("Weather_Rain_Sun_Day_Color", "149,157,170"),
+        ("Weather_Rain_Sun_Night_Color", "009,009,010"),
+        ("Weather_Rain_Sun_Sunrise_Color", "131,122,120"),
+        ("Weather_Rain_Sun_Sunset_Color", "120,126,131"),
+        ("Weather_Rain_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Snow_Sky_Day_Color", "153,158,166"),
+        ("Weather_Snow_Sky_Night_Color", "031,035,039"),
+        ("Weather_Snow_Sky_Sunrise_Color", "106,091,091"),
+        ("Weather_Snow_Sky_Sunset_Color", "096,115,134"),
+        ("Weather_Snow_Fog_Day_Color", "153,158,166"),
+        ("Weather_Snow_Fog_Night_Color", "031,035,039"),
+        ("Weather_Snow_Fog_Sunrise_Color", "106,091,091"),
+        ("Weather_Snow_Fog_Sunset_Color", "096,115,134"),
+        ("Weather_Snow_Ambient_Day_Color", "093,096,105"),
+        ("Weather_Snow_Ambient_Night_Color", "049,058,068"),
+        ("Weather_Snow_Ambient_Sunrise_Color", "092,084,084"),
+        ("Weather_Snow_Ambient_Sunset_Color", "070,079,087"),
+        ("Weather_Snow_Sun_Day_Color", "163,169,183"),
+        ("Weather_Snow_Sun_Night_Color", "055,066,077"),
+        ("Weather_Snow_Sun_Sunrise_Color", "141,109,109"),
+        ("Weather_Snow_Sun_Sunset_Color", "101,121,141"),
+        ("Weather_Snow_Sun_Disc_Sunset_Color", "128,128,128"),
+        ("Weather_Thunderstorm_Sky_Day_Color", "100,104,109"),
+        ("Weather_Thunderstorm_Sky_Night_Color", "019,020,022"),
+        ("Weather_Thunderstorm_Sky_Sunrise_Color", "036,036,037"),
+        ("Weather_Thunderstorm_Sky_Sunset_Color", "035,036,039"),
+        ("Weather_Thunderstorm_Fog_Day_Color", "096,103,106"),
+        ("Weather_Thunderstorm_Fog_Night_Color", "019,020,022"),
+        ("Weather_Thunderstorm_Fog_Sunrise_Color", "072,074,081"),
+        ("Weather_Thunderstorm_Fog_Sunset_Color", "070,074,085"),
+        ("Weather_Thunderstorm_Ambient_Day_Color", "076,076,076"),
+        ("Weather_Thunderstorm_Ambient_Night_Color", "018,019,021"),
+        ("Weather_Thunderstorm_Ambient_Sunrise_Color", "054,054,054"),
+        ("Weather_Thunderstorm_Ambient_Sunset_Color", "054,054,054"),
+        ("Weather_Thunderstorm_Sun_Day_Color", "138,144,155"),
+        ("Weather_Thunderstorm_Sun_Night_Color", "015,019,026"),
+        ("Weather_Thunderstorm_Sun_Sunrise_Color", "098,099,105"),
+        ("Weather_Thunderstorm_Sun_Sunset_Color", "096,101,117"),
+        ("Weather_Thunderstorm_Sun_Disc_Sunset_Color", "128,128,128"),
+    )
+
+    def _palette_read_current(self):
+        cfg = self.profile_var.get()
+        if not os.path.isfile(cfg):
+            self.palette_status_var.set("")
+            return
+        pending = self._fallback_pending(cfg, self.WEATHER_PALETTE)
+        total = len(self.WEATHER_PALETTE)
+        self.palette_status_var.set(
+            f"{os.path.basename(os.path.dirname(cfg))}: all {total} colours already set."
+            if pending == 0 else
+            f"{os.path.basename(os.path.dirname(cfg))}: {pending} of {total} colours differ.")
+
+    def apply_palette(self, target):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - these are read at startup only.")
+            return
+        cfgs, where = self._openmw_cfg_target(target)
+        if not cfgs:
+            messagebox.showerror("Error", f"No openmw.cfg found for the {where}."
+                                 + (" Set the Mod Organizer 2 path (and pick a profile) on the "
+                                    "Paths tab first." if target == "mo2" else ""))
+            return
+        pending = self._fallback_pending(cfgs[0], self.WEATHER_PALETTE)
+        self._write_fallback_pairs(cfgs, b"Weather_", self.WEATHER_PALETTE)
+        total = len(self.WEATHER_PALETTE)
+        self.palette_status_var.set(
+            f"{where}: already up to date ({total} colours)." if pending == 0 else
+            f"{where}: {pending} of {total} colours written - takes effect next game start.")
+        self._log(f"weather palette applied to {where} openmw.cfg: "
+                  f"{pending} of {total} lines written")
+        self._palette_read_current()
+
+    # ---------- shadow detail and distance (stock keys - both tiers)
+
+    SHADOW_DETAIL_DEFAULTS = {"shadow map resolution": "1024",
+                              "maximum shadow map distance": "8192",
+                              "split point uniform logarithmic ratio": "0.5"}
+
+    def _shadow_detail_read_current(self):
+        paths = self._settings_paths()
+        text = ""
+        if paths:
+            try:
+                with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                pass
+        for key, var in self.shadow_detail_vars.items():
+            m = re.search("^" + re.escape(key) + r"\s*=\s*(\S+)", text, re.M)
+            var.set(m.group(1) if m else self.SHADOW_DETAIL_DEFAULTS[key])
+        if paths:
+            self.shadow_detail_status_var.set("Current values loaded from " + paths[0])
+
+    def apply_shadow_detail(self, target):
+        try:
+            res = int(self.shadow_detail_vars["shadow map resolution"].get())
+            dist = float(self.shadow_detail_vars["maximum shadow map distance"].get())
+            split = float(self.shadow_detail_vars["split point uniform logarithmic ratio"].get())
+        except ValueError:
+            messagebox.showerror("Error", "Shadow values must be numbers.")
+            return
+        if not 256 <= res <= 8192:
+            messagebox.showerror("Error", "Shadow map size must be between 256 and 8192.")
+            return
+        if dist < 0:
+            messagebox.showerror("Error", "Shadow distance cannot be negative "
+                                          "(0 means no limit).")
+            return
+        if not 0.0 <= split <= 1.0:
+            messagebox.showerror("Error", "Detail distribution must be between 0 and 1.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - these are read at startup only.")
+            return
+        if target == "mo2":
+            where = "MO2 profile"
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                messagebox.showerror("Error", "Set the Mod Organizer 2 path (and pick a profile) "
+                                              "on the Paths tab first.")
+                return
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
+        else:
+            where = "OpenMW default location"
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games",
+                               "OpenMW", "settings.cfg")
+        if not os.path.isfile(cfg):
+            messagebox.showerror("Error", f"No settings.cfg found for the {where}.")
+            return
+        pairs = [(k.encode(), v.get().strip()) for k, v in self.shadow_detail_vars.items()]
+        self._write_settings_pairs(b"[Shadows]", pairs, paths=[cfg])
+        self.shadow_detail_status_var.set(
+            f"Updated {where} settings.cfg - takes effect next game start.")
+        self._log(f"shadow detail applied to {where}: size {res}, distance {dist}, "
+                  f"distribution {split}")
+
+    # ---------- distant chunk read threads (patched engine only)
+
+    def _threads_read_current(self):
+        paths = self._settings_paths()
+        if not paths:
+            return
+        try:
+            with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                m = re.search(r"^object paging read threads\s*=\s*(\d+)", f.read(), re.M)
+            if m:
+                self.threads_var.set(m.group(1))
+        except OSError:
+            pass
+
+    def apply_threads(self):
+        try:
+            n = int(self.threads_var.get())
+            if not 1 <= n <= 16:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Error", "Read threads must be a whole number from 1 to 16 "
+                                          "(default 4).")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
+            return
+        # both settings files, like the other distant-land keys: generation and
+        # gameplay read the same distant-land config
+        self._write_settings_pairs(b"[Terrain]", [(b"object paging read threads", str(n))])
+        self._log(f"distant chunk read threads applied to all settings files: {n} "
+                  "(takes effect next game start)")
 
     OEGO_BOOL_KEYS = ("occlusion culling", "occlusion culling terrain",
                       "occlusion culling statics", "occlusion debug overlay", "soft shadows")

@@ -406,9 +406,11 @@ class GeneratorGUI:
         ttk.Button(thrrow, text="Default", width=7,
                    command=lambda: self.threads_var.set("4")).pack(side="left", padx=2)
         ttk.Button(thrrow, text="Apply now", command=self.apply_threads).pack(side="left", padx=8)
+        # one line, as Karl asked: 747 px, inside the window's existing
+        # 1001 px request and narrower than this tab's mid-range label
         ttk.Label(runf, justify="left", text=(
-            "How many pieces of generated distant land are read from disk at once after a\n"
-            "load: higher = quicker DL load, but uses more processing power.")).pack(
+            "How many pieces of generated distant land are read from disk at once after a load: "
+            "higher = quicker DL load, but uses more processing power.")).pack(
             anchor="w", padx=4, pady=(0, 2))
         self._threads_read_current()
         self.progress = ttk.Progressbar(runf, mode="determinate")

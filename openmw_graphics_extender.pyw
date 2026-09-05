@@ -422,7 +422,7 @@ class GeneratorGUI:
             # constants at the top of the installed mge_fog.glsl. One
             # target, the install itself (the trimmed build's documented
             # behaviour; see the Redux Plus package README).
-            ttk.Button(fogbtns, text="Apply to this OpenMW install",
+            ttk.Button(fogbtns, text="Apply",
                        command=lambda: self.apply_fog("shader")).pack(side="left", padx=4)
             self._fog_read_shader()
         else:
@@ -503,15 +503,15 @@ class GeneratorGUI:
         shf.pack(fill="x", padx=8, pady=8)
         ttk.Label(shf, justify="left", text=(
             "On = shadows fade to half as dark during overcast and storm weather\n"
-            "(MGE XE-like behaviour). Off = regular shadows in every weather (base\n"
-            "OpenMW behaviour)."
+            "(MGE XE-like behaviour).\n"
+            "Off = regular shadows in every weather (base OpenMW behaviour)."
         )).pack(anchor="w", padx=6, pady=2)
         self.shadowfade_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(shf, text="Fade shadows under cloud cover",
                         variable=self.shadowfade_var).pack(anchor="w", padx=6, pady=2)
         shbtns = ttk.Frame(shf)
         shbtns.pack(fill="x", pady=4)
-        ttk.Button(shbtns, text="Apply to this OpenMW install",
+        ttk.Button(shbtns, text="Apply",
                    command=self.apply_shadowfade).pack(side="left", padx=4)
         self.shadowfade_status_var = tk.StringVar(value="")
         ttk.Label(shf, textvariable=self.shadowfade_status_var,
@@ -544,7 +544,7 @@ class GeneratorGUI:
 
         wowbtns = ttk.Frame(wowf)
         wowbtns.pack(fill="x", pady=4)
-        ttk.Button(wowbtns, text="Apply to this OpenMW install",
+        ttk.Button(wowbtns, text="Apply",
                    command=self.apply_water_waves).pack(side="left", padx=4)
         self.water_status_var = tk.StringVar(value="")
         ttk.Label(wowf, textvariable=self.water_status_var,
@@ -577,7 +577,7 @@ class GeneratorGUI:
                 row=row, column=3 * col + 2, padx=(2, 8))
         caustbtns = ttk.Frame(caustf)
         caustbtns.pack(fill="x", pady=4)
-        ttk.Button(caustbtns, text="Apply to this OpenMW install",
+        ttk.Button(caustbtns, text="Apply",
                    command=self.apply_caustics).pack(side="left", padx=4)
         self.caustics_status_var = tk.StringVar(value="")
         ttk.Label(caustf, textvariable=self.caustics_status_var,

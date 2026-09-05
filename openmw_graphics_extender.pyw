@@ -193,6 +193,8 @@ class GeneratorGUI:
         heading_font = tkfont.nametofont("TkDefaultFont").copy()
         heading_font.configure(weight="bold")
         style.configure("Heading.TLabel", font=heading_font)
+        # bold row labels inside a section - same weight, different role
+        style.configure("FieldLabel.TLabel", font=heading_font)
 
         # This app folder lives inside the OpenMW folder, so the engine is
         # found by location; no configured exe path is needed.
@@ -230,8 +232,6 @@ class GeneratorGUI:
         # --- OEGO tab: Kart's engine-level performance features
         oegof = self._section(
             tab_oego, "OpenMW Experimental Graphics Optimizations by Kartoffels")
-        ttk.Label(oegof, justify="left", text=(
-            "Read at game startup - close OpenMW before updating.")).pack(anchor="w", padx=6, pady=4)
         self.oego_vars = {}
         occf = ttk.Frame(oegof)
         occf.pack(fill="x", padx=4, pady=2)
@@ -433,7 +433,7 @@ class GeneratorGUI:
         # --- fog tab: the MGE fog envelope, written to settings.cfg as
         # [Fog] 'mge fog start cells' / 'mge fog end cells' (the engine feeds
         # them to the fog shader; no shader-file editing, no rebake)
-        fogf = self._section(tab_fog, "Fog distances")
+        fogf = self._section(tab_fog, "Fog distance")
         ttk.Label(fogf, justify="left", text=(
             "Distances are in CELLS. One cell is 8192 game units.\n"
             "The fog thickens gradually between these two distances.")).pack(anchor="w", padx=6, pady=4)
@@ -473,7 +473,6 @@ class GeneratorGUI:
             ttk.Button(fogbtns, text="Update MO2 settings.cfg",
                        command=lambda: self.apply_fog("mo2")).pack(side="left", padx=4)
         ttk.Label(tab_fog, justify="left", text=(
-            "Tip: the game only reads these when it starts - close OpenMW before applying.\n"
             "Weather still varies the fog around these values.")).pack(
             anchor="w", padx=12, pady=4)
 
@@ -522,9 +521,6 @@ class GeneratorGUI:
                    command=lambda: self.apply_light("mo2")).pack(side="left", padx=4)
         self.light_status_var = tk.StringVar(value="")
         ttk.Label(lightf, textvariable=self.light_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
-        ttk.Label(tab_light, justify="left", text=(
-            "The game only reads these at startup - close OpenMW before applying."
-        )).pack(anchor="w", padx=12, pady=4)
         self._light_read_current()
 
         # --- the weather palette: the openmw.cfg fallback colours the port's
@@ -532,8 +528,7 @@ class GeneratorGUI:
         # lines, and the stock-exe sky classifier needs them most. One button,
         # writing every openmw.cfg the app knows (profile + Documents), like
         # the mid-range and read-threads buttons do for settings.cfg.
-        palf = ttk.Frame(tab_light)
-        palf.pack(fill="x", padx=8, pady=(8, 0))
+        palf = self._section(tab_light, "Weather palette")
         ttk.Button(palf, text="Apply MGE XE weather palette",
                    command=self.apply_palette).pack(anchor="w", padx=6, pady=2)
         self.palette_status_var = tk.StringVar(value="")
@@ -575,13 +570,10 @@ class GeneratorGUI:
                   justify="left").pack(anchor="w", padx=6, pady=2)
         self._shadowfade_read_current()
 
-        # --- shadow sharpness/distance: stock OpenMW keys, so both tiers get
-        # them. Size and distance cost performance; the distribution does not -
-        # it only decides where the three shadow maps split.
-        sdf = self._section(tab_light, "Shadow detail and distance")
-        ttk.Label(sdf, justify="left", text=(
-            "Read at game startup - close OpenMW before updating.")).pack(
-            anchor="w", padx=6, pady=(4, 0))
+        # --- the rest of the Shadows section: sharpness, distance and the
+        # detail split. Stock OpenMW keys, so both tiers get them. Size and
+        # distance cost performance; the distribution only moves detail around.
+        sdf = shf                      # same section: these are all shadows
         self.shadow_detail_vars = {}
         for key, label, hint, values in (
                 ("shadow map resolution", "Shadow map size",
@@ -604,7 +596,8 @@ class GeneratorGUI:
             self.shadow_detail_vars[key] = var
             line = ttk.Frame(sdf)
             line.pack(fill="x", padx=6, pady=(6, 0))
-            ttk.Label(line, text=label, width=20).pack(side="left")
+            ttk.Label(line, text=label, width=20,
+                      style="FieldLabel.TLabel").pack(side="left")
             ttk.Combobox(line, textvariable=var, values=values, width=10).pack(side="left")
             ttk.Button(line, text="Default", width=7,
                        command=lambda k=key: self.shadow_detail_vars[k].set(

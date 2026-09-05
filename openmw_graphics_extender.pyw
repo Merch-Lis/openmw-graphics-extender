@@ -55,11 +55,25 @@ DEFAULTS = {
 
 CONTENT_EXTS = (".esm", ".esp", ".omwgame", ".omwaddon", ".omwscripts")
 
-# Stock OpenMW defaults for the shadow controls on the Lighting tab
-# (files/settings-default.cfg), shown when the key is not set yet.
-SHADOW_DETAIL_DEFAULTS = {"shadow map resolution": "1024",
+# Config backups: the first time each config file is changed in a session, a
+# copy goes here before the write, so an unwanted change is always one file
+# copy away from being undone. Newest BACKUP_KEEP survive; older ones are
+# removed as new ones arrive. Module level so a test harness can redirect it.
+BACKUP_DIR = os.path.join(TOOL_DIR, "Config backups")
+BACKUP_KEEP = 10
+
+# The shadow controls on the Lighting tab carry two sets of numbers.
+# ENGINE = what stock OpenMW does (files/settings-default.cfg): shown when the
+# key is absent, because that is what the game is actually doing until Apply
+# is pressed. RECOMMENDED = what the Default button gives, i.e. what this
+# project ships. They differ on the shadow distance: 8192 draws shadows far
+# past the point they hold up, and 2048 is both sharper and cheaper.
+SHADOW_ENGINE_DEFAULTS = {"shadow map resolution": "1024",
                           "maximum shadow map distance": "8192",
                           "split point uniform logarithmic ratio": "0.5"}
+SHADOW_RECOMMENDED = {"shadow map resolution": "1024",
+                      "maximum shadow map distance": "2048",
+                      "split point uniform logarithmic ratio": "0.5"}
 
 
 def _detect_tier():
@@ -148,6 +162,7 @@ class GeneratorGUI:
         self.state = load_state()
         self.proc = None
         self.scratch = None
+        self._backed_up = set()      # config files already backed up this launch
         self.plugins = []  # list of dicts: name, var(tk.BooleanVar), in_load_order, order_idx
         self.sort_mode = tk.StringVar(value="load order")
 
@@ -591,14 +606,15 @@ class GeneratorGUI:
                  ("1024", "2048", "4096")),
                 ("maximum shadow map distance", "Shadow distance",
                  "How far shadows are drawn. Shorter is both sharper and faster,\n"
-                 "because the same detail covers less ground.",
+                 "because the same detail covers less ground. 2048 is our\n"
+                 "recommendation; OpenMW's own default is 8192.",
                  ("2048", "4096", "8192")),
                 ("split point uniform logarithmic ratio", "Detail distribution",
                  "Where the three shadow maps divide the view. Higher packs detail\n"
                  "right in front of you and leaves distant shadows coarse (jagged,\n"
                  "crawling edges); lower spreads it evenly. Costs nothing either way.",
                  ("0.0", "0.25", "0.5", "0.75", "1.0"))):
-            var = tk.StringVar(value=SHADOW_DETAIL_DEFAULTS[key])
+            var = tk.StringVar(value=SHADOW_RECOMMENDED[key])
             self.shadow_detail_vars[key] = var
             line = ttk.Frame(sdf)
             line.pack(fill="x", padx=6, pady=(6, 0))
@@ -606,7 +622,7 @@ class GeneratorGUI:
             ttk.Combobox(line, textvariable=var, values=values, width=10).pack(side="left")
             ttk.Button(line, text="Default", width=7,
                        command=lambda k=key: self.shadow_detail_vars[k].set(
-                           SHADOW_DETAIL_DEFAULTS[k])).pack(side="left", padx=4)
+                           SHADOW_RECOMMENDED[k])).pack(side="left", padx=4)
             ttk.Label(sdf, justify="left", text=hint).pack(anchor="w", padx=(28, 6))
         sdbtns = ttk.Frame(sdf)
         sdbtns.pack(fill="x", pady=4)
@@ -1357,6 +1373,7 @@ class GeneratorGUI:
                     else:
                         lines.append(val)
             if lines != before:
+                self._backup_config(path)
                 with open(path, "wb") as f:
                     f.write(eol.join(lines))
 
@@ -1609,7 +1626,7 @@ class GeneratorGUI:
                 pass
         for key, var in self.shadow_detail_vars.items():
             m = re.search("^" + re.escape(key) + r"\s*=\s*(\S+)", text, re.M)
-            var.set(m.group(1) if m else SHADOW_DETAIL_DEFAULTS[key])
+            var.set(m.group(1) if m else SHADOW_ENGINE_DEFAULTS[key])
         if paths:
             self.shadow_detail_status_var.set("Current values loaded from " + paths[0])
 
@@ -1851,11 +1868,38 @@ class GeneratorGUI:
             out = ""
         return "openmw.exe" in out
 
+    def _backup_config(self, path):
+        """Copy `path` into the backup folder the first time this launch
+        changes it. Keeps the newest BACKUP_KEEP files across all configs;
+        a failure here is reported but never blocks the user's change."""
+        target = os.path.abspath(path)
+        if target in self._backed_up or not os.path.isfile(target):
+            return
+        self._backed_up.add(target)
+        try:
+            os.makedirs(BACKUP_DIR, exist_ok=True)
+            # the parent folder disambiguates the MO2 profile copy from the
+            # Documents one, which share a file name
+            label = os.path.basename(os.path.dirname(target)) or "root"
+            name = "%s__%s__%s" % (time.strftime("%Y-%m-%d_%H%M%S"),
+                                   re.sub(r"[^A-Za-z0-9._-]+", "-", label),
+                                   os.path.basename(target))
+            shutil.copy2(target, os.path.join(BACKUP_DIR, name))
+            kept = sorted((os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR)),
+                          key=os.path.getmtime)
+            for old in kept[:-BACKUP_KEEP]:
+                os.remove(old)
+            self._log("backed up %s to %s (keeping the newest %d)"
+                      % (os.path.basename(target), BACKUP_DIR, BACKUP_KEEP))
+        except OSError as exc:
+            self._log("could not write a config backup for %s: %s" % (target, exc))
+
     def _write_settings_pairs(self, section, pairs, paths=None):
         # exact-key writer under the given [Section]; default: both real
         # settings files (distant-land sync needs generation and gameplay to
         # agree), or an explicit target list (fog tab's per-target buttons)
         for sp in (paths if paths is not None else self._settings_paths()):
+            self._backup_config(sp)
             with open(sp, "rb") as f:
                 raw = f.read()
             eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"
@@ -1968,6 +2012,7 @@ class GeneratorGUI:
         cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
         changed = []
         for p in self._settings_paths():
+            self._backup_config(p)
             with open(p, "rb") as f:
                 raw = f.read()
             eol = b"\r\n" if raw.count(b"\r\n") > raw.count(b"\n") // 2 else b"\n"

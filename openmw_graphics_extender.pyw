@@ -535,10 +535,10 @@ class GeneratorGUI:
         wowf = ttk.LabelFrame(tab_water, text="Waves")
         wowf.pack(fill="x", padx=8, pady=8)
         ttk.Label(wowf, justify="left", text=(
-            "Real wave relief on the water surface, following the weather: calm on a\nclear day, heavy seas in storms. Off = the plain MGE XE water surface."
+            "Weather-dependent waves: calm on a clear day, heavy seas in storms.\nOff = the plain MGE XE water surface."
         )).pack(anchor="w", padx=6, pady=2)
         self.water_waves_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(wowf, text="Wave shapes",
+        ttk.Checkbutton(wowf, text="Weather-dependent waves",
                         variable=self.water_waves_var).pack(anchor="w", padx=6, pady=2)
         self.water_foam_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(wowf, text="Foam (whitecaps and shore foam)",
@@ -558,10 +558,10 @@ class GeneratorGUI:
         caustf = ttk.LabelFrame(tab_water, text="Caustics")
         caustf.pack(fill="x", padx=8, pady=8)
         ttk.Label(caustf, justify="left", text=(
-            "Moving bands of focused sunlight on the seabed and on anything submerged -\nan original MGE XE feature, independent of the waves. These values have no\nin-game menu; this is the place to tune them."
+            "Moving bands of focused sunlight on the seabed and on anything submerged."
         )).pack(anchor="w", padx=6, pady=2)
         self.caustics_on_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(caustf, text="Underwater light caustics (MGE XE)",
+        ttk.Checkbutton(caustf, text="Underwater light caustics",
                         variable=self.caustics_on_var).pack(anchor="w", padx=6, pady=2)
         cvals = ttk.Frame(caustf)
         cvals.pack(fill="x", padx=4, pady=4)
@@ -588,7 +588,7 @@ class GeneratorGUI:
         ttk.Label(caustf, textvariable=self.caustics_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
         ttk.Label(tab_water, justify="left", text=(
-            "These change option lines in the installed water shader (resources/\nshaders/compatibility/mge_water_data.glsl), nothing else in it. Updating the\nshader pack resets these choices - just re-apply. Takes effect next game\nstart. The underwater murk has its own options in the game: Options >\nScripts."
+            "The underwater murk has its own options in the game: Options > Scripts."
         )).pack(anchor="w", padx=12, pady=4)
         self._water_read_current()
 
@@ -958,7 +958,7 @@ class GeneratorGUI:
     def _water_disp_ui(self, parent):
         # Full build only: the RP app has no patched engine to serve
             ttk.Checkbutton(parent,
-                            text="Displaced wave geometry - patched (Full) engine only",
+                            text="Displaced wave geometry",
                             variable=self.water_disp_var).pack(anchor="w", padx=6, pady=2)
             ttk.Label(parent, justify="left", text=(
                 "Displaced geometry makes the sea physically rise and fall instead of only\nshading a flat surface (original MGE XE's Dynamic Ripples). It needs the\npatched Full engine and the wave shapes above; on a stock engine it is\nignored. Also writes 'displaced wave geometry' to settings.cfg [Water]."

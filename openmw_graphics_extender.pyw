@@ -37,7 +37,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 # Everything relevant to the generator lives in its own folder: exe,
 # _internal, settings json, and the .pyw source share one directory.
@@ -187,6 +187,12 @@ class GeneratorGUI:
         style.configure("TNotebook",
                         tabmargins=(int(6 * self.ui_scale), int(4 * self.ui_scale),
                                     int(6 * self.ui_scale), 0))
+        # Section headings: bold, over a rule dark enough to actually read.
+        # ttk's LabelFrame draws its border as a themed element, so its
+        # hairline cannot be restyled - _section() replaces it.
+        heading_font = tkfont.nametofont("TkDefaultFont").copy()
+        heading_font.configure(weight="bold")
+        style.configure("Heading.TLabel", font=heading_font)
 
         # This app folder lives inside the OpenMW folder, so the engine is
         # found by location; no configured exe path is needed.
@@ -222,9 +228,8 @@ class GeneratorGUI:
             root.title(root.title() + " (Redux Plus)")
 
         # --- OEGO tab: Kart's engine-level performance features
-        oegof = ttk.LabelFrame(
-            tab_oego, text="OpenMW Experimental Graphics Optimizations by Kartoffels")
-        oegof.pack(fill="x", padx=8, pady=8)
+        oegof = self._section(
+            tab_oego, "OpenMW Experimental Graphics Optimizations by Kartoffels")
         ttk.Label(oegof, justify="left", text=(
             "Read at game startup - close OpenMW before updating.")).pack(anchor="w", padx=6, pady=4)
         self.oego_vars = {}
@@ -267,8 +272,7 @@ class GeneratorGUI:
         ttk.Label(oegof, textvariable=self.oego_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
 
         # --- paths tab
-        paths = ttk.LabelFrame(tab_paths, text="Paths")
-        paths.pack(fill="x", padx=8, pady=8)
+        paths = self._section(tab_paths, "Paths")
         self._migrate_legacy_profile_cfg()
         self.profile_var = tk.StringVar(value=self.state.get("profile_cfg") or "")
 
@@ -303,8 +307,7 @@ class GeneratorGUI:
         paths.columnconfigure(1, weight=1)
 
         # --- logs & diagnostics frame
-        logf = ttk.LabelFrame(tab_paths, text="Logs & diagnostics")
-        logf.pack(fill="x", padx=8, pady=8)
+        logf = self._section(tab_paths, "Logs & diagnostics")
         self.log_path_vars = []
         for r, label in enumerate((
                 "OpenMW log (openmw.log)",
@@ -327,8 +330,7 @@ class GeneratorGUI:
         self._resolve_profile_cfg()
 
         # --- plugins frame
-        plugf = ttk.LabelFrame(tab_dl, text="Plugins included in generation")
-        plugf.pack(fill="both", expand=True, padx=8, pady=4)
+        plugf = self._section(tab_dl, "Plugins included in generation", expand=True)
         btns = ttk.Frame(plugf)
         btns.pack(fill="x", pady=2)
         ttk.Button(btns, text="Load plugin list", command=self.load_plugins).pack(side="left", padx=4)
@@ -354,8 +356,7 @@ class GeneratorGUI:
                              lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
 
         # --- run frame
-        runf = ttk.LabelFrame(tab_dl, text="Generation")
-        runf.pack(fill="x", padx=8, pady=4)
+        runf = self._section(tab_dl, "Generation")
         # MGE XE three-class model: each class = (minimum static size,
         # end distance). Statics whose scaled radius is at least the class
         # min size stay visible out to the class end distance; end 0 means
@@ -432,8 +433,7 @@ class GeneratorGUI:
         # --- fog tab: the MGE fog envelope, written to settings.cfg as
         # [Fog] 'mge fog start cells' / 'mge fog end cells' (the engine feeds
         # them to the fog shader; no shader-file editing, no rebake)
-        fogf = ttk.LabelFrame(tab_fog, text="Fog distances")
-        fogf.pack(fill="x", padx=8, pady=8)
+        fogf = self._section(tab_fog, "Fog distances")
         ttk.Label(fogf, justify="left", text=(
             "Distances are in CELLS. One cell is 8192 game units.\n"
             "The fog thickens gradually between these two distances.")).pack(anchor="w", padx=6, pady=4)
@@ -482,8 +482,7 @@ class GeneratorGUI:
         # (profile + Documents). The shader always evaluates
         # 1/(constant + linear*d + quadratic*d^2), so the model choice only
         # changes coefficients.
-        lightf = ttk.LabelFrame(tab_light, text="Light falloff model (torches, lamps, spells)")
-        lightf.pack(fill="x", padx=8, pady=8)
+        lightf = self._section(tab_light, "Light falloff model (torches, lamps, spells)")
         ttk.Label(lightf, justify="left", text=(
             "How a light's brightness falls off with distance from the source.\n"
             "  - Linear: even, gentle wash.\n"
@@ -547,8 +546,7 @@ class GeneratorGUI:
         # reader for 'hdr chain', so on RP the option would write an inert
         # key; hidden there like the displaced-geometry option)
         if TIER != "redux-plus":
-            ppf = ttk.LabelFrame(tab_light, text="Post-processing precision")
-            ppf.pack(fill="x", padx=8, pady=8)
+            ppf = self._section(tab_light, "Post-processing precision")
             self.hdr_chain_var = tk.BooleanVar(value=self._read_hdr_chain())
             ttk.Checkbutton(ppf, text="16-bit effects chain (settings.cfg: 'hdr chain')",
                             variable=self.hdr_chain_var,
@@ -559,8 +557,7 @@ class GeneratorGUI:
             )).pack(anchor="w", padx=6, pady=2)
 
         # --- shadows (cloud fade)
-        shf = ttk.LabelFrame(tab_light, text="Shadows")
-        shf.pack(fill="x", padx=8, pady=8)
+        shf = self._section(tab_light, "Shadows")
         ttk.Label(shf, justify="left", text=(
             "On = shadows fade to half as dark during overcast and storm weather\n"
             "(MGE XE-like behaviour).\n"
@@ -581,8 +578,7 @@ class GeneratorGUI:
         # --- shadow sharpness/distance: stock OpenMW keys, so both tiers get
         # them. Size and distance cost performance; the distribution does not -
         # it only decides where the three shadow maps split.
-        sdf = ttk.LabelFrame(tab_light, text="Shadow detail and distance")
-        sdf.pack(fill="x", padx=8, pady=8)
+        sdf = self._section(tab_light, "Shadow detail and distance")
         ttk.Label(sdf, justify="left", text=(
             "Read at game startup - close OpenMW before updating.")).pack(
             anchor="w", padx=6, pady=(4, 0))
@@ -634,8 +630,7 @@ class GeneratorGUI:
         # read new settings.cfg keys from scene shaders. The displaced-
         # geometry choice additionally writes the settings.cfg key the
         # patched engine reads.
-        wowf = ttk.LabelFrame(tab_water, text="Waves")
-        wowf.pack(fill="x", padx=8, pady=8)
+        wowf = self._section(tab_water, "Waves")
         ttk.Label(wowf, justify="left", text=(
             "Weather-dependent waves: calm on a clear day, heavy seas in storms.\nOff = the plain MGE XE water surface."
         )).pack(anchor="w", padx=6, pady=2)
@@ -657,8 +652,7 @@ class GeneratorGUI:
         ttk.Label(wowf, textvariable=self.water_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
 
-        caustf = ttk.LabelFrame(tab_water, text="Caustics")
-        caustf.pack(fill="x", padx=8, pady=8)
+        caustf = self._section(tab_water, "Caustics")
         ttk.Label(caustf, justify="left", text=(
             "Moving bands of focused sunlight on the seabed and on anything submerged."
         )).pack(anchor="w", padx=6, pady=2)
@@ -716,6 +710,25 @@ class GeneratorGUI:
         if self.misplaced:
             self.status_var.set("openmw.exe not found - place the 'Distant Land Generator' folder "
                                 "inside your OpenMW folder (next to openmw.exe).")
+
+    RULE_COLOUR = "#8a8a8a"
+
+    def _section(self, parent, title, expand=False):
+        """A titled group: bold heading, a rule, then the content frame.
+        Returns the content frame, so a caller uses it exactly as it used the
+        LabelFrame it replaces. The space ABOVE a heading is much larger than
+        the space below it, so each heading reads as belonging to the box that
+        follows it rather than to the section above."""
+        fill = "both" if expand else "x"
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill=fill, expand=expand, padx=8,
+                  pady=(int(14 * self.ui_scale), 0))
+        ttk.Label(wrap, text=title, style="Heading.TLabel").pack(anchor="w")
+        tk.Frame(wrap, height=max(2, int(2 * self.ui_scale)),
+                 bg=self.RULE_COLOUR).pack(fill="x", pady=(3, 7))
+        body = ttk.Frame(wrap)
+        body.pack(fill=fill, expand=expand, pady=(0, int(8 * self.ui_scale)))
+        return body
 
     def _show_baked_info(self):
         # Surface what generation is currently on disk (where the game's
@@ -894,7 +907,6 @@ class GeneratorGUI:
         self.light_vars["linear"].set(grab("LinearValue", "3.0") if use_lin else "0")
         self.light_vars["quadratic"].set(grab("QuadraticValue", "0") if use_quad else "0")
         self.light_model_var.set(self._light_match_preset())
-        self.light_status_var.set("Current values loaded from " + os.path.basename(os.path.dirname(paths[0])) + " openmw.cfg")
 
     def _light_field_default(self, key):
         preset = self.LIGHT_PRESETS.get(self.light_model_var.get()) or self.LIGHT_PRESETS["quadratic"]
@@ -1001,9 +1013,7 @@ class GeneratorGUI:
             return False
         val = float(m.group(2))
         self.shadowfade_var.set(val < 0.995)
-        self.shadowfade_status_var.set(
-            "Current install: cloud fade "
-            + ("ON" if val < 0.995 else "OFF (vanilla-strength)"))
+        self.shadowfade_status_var.set("")     # the checkbox already says this
         return True
 
     def apply_shadowfade(self):
@@ -1090,14 +1100,9 @@ class GeneratorGUI:
             m = self._caustic_re(key).search(data)
             if m:
                 self.caustic_vars[key].set(m.group(2).decode())
-        status = ("Current install: waves "
-                  + ("ON" if self.water_waves_var.get() else "OFF")
-                  + ", foam " + ("ON" if vals["FOAM"] else "OFF"))
-        if TIER != "redux-plus":
-            status += ", displaced geometry " + ("ON" if vals["DISPLACE"] else "OFF")
-        self.water_status_var.set(status)
-        self.caustics_status_var.set(
-            "Current install: caustics " + ("ON" if vals["CAUSTICS"] else "OFF"))
+        # no "current install" line: the checkboxes above already hold these
+        self.water_status_var.set("")
+        self.caustics_status_var.set("")
         return True
 
     def _water_rewrite(self, subs):
@@ -1599,8 +1604,6 @@ class GeneratorGUI:
         for key, var in self.shadow_detail_vars.items():
             m = re.search("^" + re.escape(key) + r"\s*=\s*(\S+)", text, re.M)
             var.set(m.group(1) if m else SHADOW_DEFAULTS[key])
-        if paths:
-            self.shadow_detail_status_var.set("Current values loaded from " + paths[0])
 
     def apply_shadow_detail(self, target):
         # (key, parser, low, high, message) - one loop, so a new control does
@@ -1709,8 +1712,6 @@ class GeneratorGUI:
         self.oego_vars["occlusion test margin"].set(m.group(1) if m else "2.0")
         m = re.search("^shadow update interval\\s*=\\s*(\\d+)", text, re.M)
         self.oego_vars["shadow update interval"].set(m.group(1) if m else "1")
-        if paths:
-            self.oego_status_var.set("Current values loaded from " + paths[0])
 
     def apply_oego(self, target):
         try:

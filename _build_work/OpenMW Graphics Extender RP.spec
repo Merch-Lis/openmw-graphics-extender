@@ -5,7 +5,7 @@ a = Analysis(
     ['..\\openmw_graphics_extender.pyw'],
     pathex=[],
     binaries=[],
-    datas=[('ogx_tier_rp/ogx_tier.txt', '.')],
+    datas=[('ogx_tier_rp/ogx_tier.txt', '.'), ('../ogx.ico', '.'), ('../ogx.png', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

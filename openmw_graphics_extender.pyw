@@ -55,6 +55,12 @@ DEFAULTS = {
 
 CONTENT_EXTS = (".esm", ".esp", ".omwgame", ".omwaddon", ".omwscripts")
 
+# Stock OpenMW defaults for the shadow controls on the Lighting tab
+# (files/settings-default.cfg), shown when the key is not set yet.
+SHADOW_DETAIL_DEFAULTS = {"shadow map resolution": "1024",
+                          "maximum shadow map distance": "8192",
+                          "split point uniform logarithmic ratio": "0.5"}
+
 
 def _detect_tier():
     # The Redux Plus build of this app carries an "ogx_tier.txt" marker,
@@ -74,6 +80,19 @@ def _detect_tier():
 
 
 TIER = _detect_tier()
+
+
+def _asset(name):
+    """Path to a bundled asset: the PyInstaller bundle first, the folder beside
+    the exe second. The bundled copy is what makes the window icon survive a
+    deploy that only carried the exe and _internal (Karl, 2026-09-05: the RP
+    launch copy showed Tk's default feather)."""
+    for base in (getattr(sys, "_MEIPASS", None), TOOL_DIR):
+        if base:
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                return path
+    return os.path.join(TOOL_DIR, name)
 
 
 def load_state():
@@ -134,14 +153,14 @@ class GeneratorGUI:
 
         root.title("OpenMW Graphics Extender")
         try:
-            root.iconbitmap(os.path.join(TOOL_DIR, "ogx.ico"))
+            root.iconbitmap(_asset("ogx.ico"))
         except tk.TclError:
             pass  # icon missing: cosmetic only
         try:
             # iconphoto is the reliable path for the taskbar icon (some Tk
             # builds ignore/mangle multi-page .ico via iconbitmap); keep a
             # reference or Tk garbage-collects the image.
-            self._icon_img = tk.PhotoImage(file=os.path.join(TOOL_DIR, "ogx.png"))
+            self._icon_img = tk.PhotoImage(file=_asset("ogx.png"))
             root.iconphoto(True, self._icon_img)
         except tk.TclError:
             pass
@@ -566,7 +585,7 @@ class GeneratorGUI:
             "Read at game startup - close OpenMW before updating.")).pack(
             anchor="w", padx=6, pady=(4, 0))
         self.shadow_detail_vars = {}
-        for row, (key, label, hint, values) in enumerate((
+        for key, label, hint, values in (
                 ("shadow map resolution", "Shadow map size",
                  "Sharper shadows, heavier on the GPU. 1024 is OpenMW's default.",
                  ("1024", "2048", "4096")),
@@ -578,8 +597,8 @@ class GeneratorGUI:
                  "Where the three shadow maps divide the view. Higher packs detail\n"
                  "right in front of you and leaves distant shadows coarse (jagged,\n"
                  "crawling edges); lower spreads it evenly. Costs nothing either way.",
-                 ("0.0", "0.25", "0.5", "0.75", "1.0")))):
-            var = tk.StringVar(value=self.SHADOW_DETAIL_DEFAULTS[key])
+                 ("0.0", "0.25", "0.5", "0.75", "1.0"))):
+            var = tk.StringVar(value=SHADOW_DETAIL_DEFAULTS[key])
             self.shadow_detail_vars[key] = var
             line = ttk.Frame(sdf)
             line.pack(fill="x", padx=6, pady=(6, 0))
@@ -587,7 +606,7 @@ class GeneratorGUI:
             ttk.Combobox(line, textvariable=var, values=values, width=10).pack(side="left")
             ttk.Button(line, text="Default", width=7,
                        command=lambda k=key: self.shadow_detail_vars[k].set(
-                           self.SHADOW_DETAIL_DEFAULTS[k])).pack(side="left", padx=4)
+                           SHADOW_DETAIL_DEFAULTS[k])).pack(side="left", padx=4)
             ttk.Label(sdf, justify="left", text=hint).pack(anchor="w", padx=(28, 6))
         sdbtns = ttk.Frame(sdf)
         sdbtns.pack(fill="x", pady=4)
@@ -1579,10 +1598,6 @@ class GeneratorGUI:
 
     # ---------- shadow detail and distance (stock keys - both tiers)
 
-    SHADOW_DETAIL_DEFAULTS = {"shadow map resolution": "1024",
-                              "maximum shadow map distance": "8192",
-                              "split point uniform logarithmic ratio": "0.5"}
-
     def _shadow_detail_read_current(self):
         paths = self._settings_paths()
         text = ""
@@ -1594,28 +1609,34 @@ class GeneratorGUI:
                 pass
         for key, var in self.shadow_detail_vars.items():
             m = re.search("^" + re.escape(key) + r"\s*=\s*(\S+)", text, re.M)
-            var.set(m.group(1) if m else self.SHADOW_DETAIL_DEFAULTS[key])
+            var.set(m.group(1) if m else SHADOW_DETAIL_DEFAULTS[key])
         if paths:
             self.shadow_detail_status_var.set("Current values loaded from " + paths[0])
 
     def apply_shadow_detail(self, target):
-        try:
-            res = int(self.shadow_detail_vars["shadow map resolution"].get())
-            dist = float(self.shadow_detail_vars["maximum shadow map distance"].get())
-            split = float(self.shadow_detail_vars["split point uniform logarithmic ratio"].get())
-        except ValueError:
-            messagebox.showerror("Error", "Shadow values must be numbers.")
-            return
-        if not 256 <= res <= 8192:
-            messagebox.showerror("Error", "Shadow map size must be between 256 and 8192.")
-            return
-        if dist < 0:
-            messagebox.showerror("Error", "Shadow distance cannot be negative "
-                                          "(0 means no limit).")
-            return
-        if not 0.0 <= split <= 1.0:
-            messagebox.showerror("Error", "Detail distribution must be between 0 and 1.")
-            return
+        # (key, parser, low, high, message) - one loop, so a new control does
+        # not add another exit from this method
+        checks = (
+            ("shadow map resolution", int, 256, 8192,
+             "Shadow map size must be a whole number between 256 and 8192."),
+            ("maximum shadow map distance", float, 0, 1e6,
+             "Shadow distance must be 0 (no limit) or a positive number."),
+            ("split point uniform logarithmic ratio", float, 0.0, 1.0,
+             "Detail distribution must be between 0 and 1."),
+        )
+        values = {}
+        for key, parse, low, high, msg in checks:
+            try:
+                values[key] = parse(self.shadow_detail_vars[key].get())
+            except ValueError:
+                messagebox.showerror("Error", msg)
+                return
+            if not low <= values[key] <= high:
+                messagebox.showerror("Error", msg)
+                return
+        res = values["shadow map resolution"]
+        dist = values["maximum shadow map distance"]
+        split = values["split point uniform logarithmic ratio"]
         if self._game_running():
             messagebox.showwarning("Game running",
                                    "Close OpenMW first - these are read at startup only.")

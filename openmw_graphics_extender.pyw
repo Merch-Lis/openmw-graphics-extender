@@ -210,6 +210,8 @@ class GeneratorGUI:
         # each tab scrolls when its content outgrows the window (Karl,
         # 2026-09-06: the Lighting tab was cut off at the screen clamp)
         self._scroll_pages = []
+        self._wheel_areas = {}
+        root.bind_all("<MouseWheel>", self._on_wheel)
         page_dl, tab_dl = self._scrollable_tab(nb, "Distant Land")
         page_fog, tab_fog = self._scrollable_tab(nb, "Fog")
         _page_light, tab_light = self._scrollable_tab(nb, "Lighting")
@@ -349,8 +351,9 @@ class GeneratorGUI:
         self.canvas.configure(yscrollcommand=scroll.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        self.canvas.bind_all("<MouseWheel>",
-                             lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
+        # the list is inside the Distant Land tab, so the dispatcher reaches it
+        # first while the pointer is over the plugins
+        self._wheel_target(self.canvas, self.inner)
 
         # --- run frame
         runf = self._section(tab_dl, "Generation")
@@ -714,6 +717,24 @@ class GeneratorGUI:
 
     RULE_COLOUR = "#8a8a8a"
 
+    def _wheel_target(self, canvas, content):
+        """Register a scrollable area for the wheel dispatcher."""
+        self._wheel_areas[canvas] = content
+
+    def _on_wheel(self, event):
+        """Give the wheel to the innermost scrollable area under the pointer
+        that actually has something to scroll. One binding for the whole app:
+        bind_all is a single global slot, and two of them (the plugin list's
+        and the tabs') silently replaced each other."""
+        widget = event.widget
+        while widget is not None:
+            content = self._wheel_areas.get(widget)
+            if content is not None and content.winfo_reqheight() > widget.winfo_height():
+                widget.yview_scroll(-1 if event.delta > 0 else 1, "units")
+                return "break"
+            widget = getattr(widget, "master", None)
+        return None
+
     def _scrollable_tab(self, nb, title):
         """Add a notebook tab whose content scrolls vertically when it does not
         fit. Returns (page, content): `page` is what the notebook holds (so
@@ -750,12 +771,7 @@ class GeneratorGUI:
         content.bind("<Configure>", refit)
         canvas.bind("<Configure>", refit)
 
-        def wheel(event):
-            if content.winfo_reqheight() > canvas.winfo_height():
-                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
-        page.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
-        page.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self._wheel_target(canvas, content)
         self._scroll_pages.append((canvas, content))
         return page, content
 

@@ -50,7 +50,11 @@ STATE_FILE = os.path.join(TOOL_DIR, "distant_land_generator.json")
 
 DEFAULTS = {
     "profile_cfg": "",
-    "engine_exe": r"D:\Games\Positive\Mods\Morrowind\Mods\OpenMW\OpenMW 0.51.0 Kart wip-merged\openmw.exe",
+    # no path baked in: the engine is found by location (the app sits beside
+    # openmw.exe) or set on the Paths tab. A baked personal path made a fresh
+    # install's app run the distant-land tool beside another engine, whose
+    # defaults.bin lacked the fork's keys (Karl's fatal error, 2026-09-07).
+    "engine_exe": "",
 }
 
 CONTENT_EXTS = (".esm", ".esp", ".omwgame", ".omwaddon", ".omwscripts")
@@ -635,8 +639,7 @@ class GeneratorGUI:
                 ("maximum shadow map distance", "Shadow distance",
                  "How far from you shadows are drawn, in game units (a cell is\n"
                  "8192); past it the land is lit but unshadowed. Applies to every\n"
-                 "shadow - terrain, objects, actors alike. Shorter is sharper and\n"
-                 "faster.",
+                 "shadow - terrain, objects, actors alike.",
                  ("2048", "4096", "8192")),
                 ("split point uniform logarithmic ratio", "Detail distribution",
                  "Determines how shadow sharpness is distributed across distance:\n"
@@ -2089,10 +2092,11 @@ class GeneratorGUI:
     # Engine defaults (settings-default.cfg / defaults.bin), MGE XE-like:
     # near = small statics to fog range, far = medium statics twice that,
     # very far = landmarks to the horizon.
+    # Karl's reference rings (2026-09-07): 3 and 6 cells, landmarks to 60000
     CLASS_DEFAULTS = {
-        "min size near": "150", "end near": "16384",
-        "min size far": "400", "end far": "32768",
-        "min size very far": "1000", "end very far": "0",
+        "min size near": "150", "end near": "24576",
+        "min size far": "400", "end far": "49152",
+        "min size very far": "1000", "end very far": "60000",
     }
 
     def _save_class(self, key, var):

@@ -16,7 +16,7 @@ Build both (from _build_work; PyInstaller onedir):
 Ship - do NOT hand-copy. One command does all five locations as whole
 onedir folders, with per-destination marker and hash verification:
 
-    python scripts/deploy_ogx.py --deploy      # from the WFR repo
+    python scripts/deploy_ogx.py --deploy      # from the knowledge repo (scripts/)
 
 It covers this folder (canonical Full), the Full install's copy, the
 Full release package, the Redux Plus install's copy and the Redux Plus

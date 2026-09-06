@@ -533,7 +533,7 @@ class GeneratorGUI:
         # writing every openmw.cfg the app knows (profile + Documents), like
         # the mid-range and read-threads buttons do for settings.cfg.
         palf = self._section(tab_light, "Weather palette")
-        ttk.Button(palf, text="Apply MGE XE weather palette",
+        ttk.Button(palf, text="Apply MGG weather palette",
                    command=self.apply_palette).pack(anchor="w", padx=6, pady=2)
         self.palette_status_var = tk.StringVar(value="")
         ttk.Label(palf, textvariable=self.palette_status_var,
@@ -1630,8 +1630,8 @@ class GeneratorGUI:
             return
         pending = self._fallback_pending(cfg, self.WEATHER_PALETTE)
         self.palette_status_var.set(
-            "MGE XE weather palette already applied." if pending == 0 else
-            "MGE XE weather palette not applied yet.")
+            "MGG weather palette already applied." if pending == 0 else
+            "MGG weather palette not applied yet.")
 
     def apply_palette(self):
         if self._game_running():
@@ -1646,8 +1646,8 @@ class GeneratorGUI:
         pending = self._fallback_pending(cfgs[0], self.WEATHER_PALETTE)
         self._write_fallback_pairs(cfgs, b"Weather_", self.WEATHER_PALETTE)
         self.palette_status_var.set(
-            "MGE XE weather palette already applied." if pending == 0 else
-            "MGE XE weather palette applied - takes effect next game start.")
+            "MGG weather palette already applied." if pending == 0 else
+            "MGG weather palette applied - takes effect next game start.")
         self._log("weather palette applied to " + ", ".join(cfgs)
                   + f": {pending} of {len(self.WEATHER_PALETTE)} lines written")
         self._palette_read_current()

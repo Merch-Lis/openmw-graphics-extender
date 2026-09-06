@@ -428,7 +428,7 @@ class GeneratorGUI:
         # In-game toggle: adds/removes the 'object paging disk cache dir'
         # line in the real settings.cfg files. Off = stock OpenMW paging.
         self.toggle_var = tk.BooleanVar(value=self._read_ingame_toggle())
-        ttk.Checkbutton(runbtns, text="Distant land enabled in-game", variable=self.toggle_var,
+        ttk.Checkbutton(runbtns, text="Distant land enabled in-game (also switches on the engine's distant terrain)", variable=self.toggle_var,
                         command=self._apply_ingame_toggle).pack(side="left", padx=16)
         ttk.Button(runbtns, text="Flush the DL cache", command=self.flush_cache).pack(side="left", padx=4)
         self.cache_size_var = tk.StringVar(value="")
@@ -461,6 +461,32 @@ class GeneratorGUI:
                    command=lambda: self.fog_end_var.set("5")).pack(side="left", padx=2)
         self.fog_hint_var = tk.StringVar(value=self._fog_hint())
         ttk.Label(fogf, textvariable=self.fog_hint_var, justify="left").pack(anchor="w", padx=6, pady=4)
+        if TIER != "redux-plus":
+            # the underwater envelope: the patched engine's own two keys
+            # (a stock engine has no reader for them), same unit, relative
+            # to the water surface
+            ttk.Label(fogf, justify="left", text=(
+                "Underwater, the same two distances measured from the water surface\n"
+                "(negative = the haze starts above the camera, i.e. immediately).")).pack(anchor="w", padx=6, pady=(8, 2))
+            uwrow1 = ttk.Frame(fogf)
+            uwrow1.pack(fill="x", padx=4, pady=2)
+            ttk.Label(uwrow1, text="Underwater clear water up to (cells):").pack(side="left")
+            self.uwfog_start_var = tk.StringVar(value=self.state.get("mge underwater fog start cells") or "-0.5")
+            ttk.Spinbox(uwrow1, textvariable=self.uwfog_start_var, width=6, from_=-5, to=20,
+                        increment=0.1).pack(side="left", padx=4)
+            ttk.Button(uwrow1, text="Default", width=7,
+                       command=lambda: self.uwfog_start_var.set("-0.5")).pack(side="left", padx=2)
+            uwrow2 = ttk.Frame(fogf)
+            uwrow2.pack(fill="x", padx=4, pady=2)
+            ttk.Label(uwrow2, text="Underwater fully fogged at (cells):").pack(side="left")
+            self.uwfog_end_var = tk.StringVar(value=self.state.get("mge underwater fog end cells") or "0.3")
+            ttk.Spinbox(uwrow2, textvariable=self.uwfog_end_var, width=6, from_=0.05, to=20,
+                        increment=0.1).pack(side="left", padx=4)
+            ttk.Button(uwrow2, text="Default", width=7,
+                       command=lambda: self.uwfog_end_var.set("0.3")).pack(side="left", padx=2)
+        ttk.Label(fogf, justify="left", text=(
+            "The buttons below also set the fog model these distances depend on:\n"
+            "exponential fog, radial fog and sky blending on, distant fog off.")).pack(anchor="w", padx=6, pady=(8, 2))
         fogbtns = ttk.Frame(fogf)
         fogbtns.pack(fill="x", pady=4)
         if TIER == "redux-plus":
@@ -485,6 +511,18 @@ class GeneratorGUI:
         # (profile + Documents). The shader always evaluates
         # 1/(constant + linear*d + quadratic*d^2), so the model choice only
         # changes coefficients.
+        glf = self._section(tab_light, "General lighting settings")
+        ttk.Button(glf, text="Apply general lighting settings",
+                   command=self.apply_general_lighting).pack(anchor="w", padx=6, pady=2)
+        ttk.Label(glf, justify="left", text=(
+            "Writes the lighting quality keys that have no in-game control, at the values the\n"
+            "look was tuned with: anti-aliased alpha test, soft particles, weather particle\n"
+            "occlusion, lighting applied to environment maps, and automatic use of normal and\n"
+            "specular maps for objects and terrain. Takes effect next game start.")).pack(anchor="w", padx=6, pady=2)
+        self.general_lighting_status_var = tk.StringVar(value="")
+        ttk.Label(glf, textvariable=self.general_lighting_status_var,
+                  justify="left").pack(anchor="w", padx=6, pady=2)
+
         lightf = self._section(tab_light, "Light falloff model (torches, lamps, spells)")
         ttk.Label(lightf, justify="left", text=(
             "How a light's brightness falls off with distance from the source.\n"
@@ -557,18 +595,27 @@ class GeneratorGUI:
 
         # --- shadows (cloud fade)
         shf = self._section(tab_light, "Shadows")
+        ttk.Button(shf, text="Apply general shadows settings",
+                   command=self.apply_general_shadows).pack(anchor="w", padx=6, pady=2)
+        ttk.Label(shf, justify="left", text=(
+            "Writes the shadow constants that have no in-game control, at the reference values:\n"
+            "three shadow maps, fade start 0.9, normal offset distance 8, polygon offset factor 2,\n"
+            "scene bounds computed from bounds. Takes effect next game start.")).pack(anchor="w", padx=6, pady=2)
+        self.general_shadows_status_var = tk.StringVar(value="")
+        ttk.Label(shf, textvariable=self.general_shadows_status_var,
+                  justify="left").pack(anchor="w", padx=6, pady=(2, 8))
+        self.shadowfade_var = tk.BooleanVar(value=True)
+        shfrow = ttk.Frame(shf)
+        shfrow.pack(fill="x", padx=6, pady=2)
+        ttk.Checkbutton(shfrow, text="Fade shadows under cloud cover",
+                        variable=self.shadowfade_var).pack(side="left")
+        ttk.Button(shfrow, text="Apply",
+                   command=self.apply_shadowfade).pack(side="left", padx=8)
         ttk.Label(shf, justify="left", text=(
             "On = shadows fade to half as dark during overcast and storm weather\n"
             "(MGE XE-like behaviour).\n"
             "Off = regular shadows in every weather (base OpenMW behaviour)."
         )).pack(anchor="w", padx=6, pady=2)
-        self.shadowfade_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(shf, text="Fade shadows under cloud cover",
-                        variable=self.shadowfade_var).pack(anchor="w", padx=6, pady=2)
-        shbtns = ttk.Frame(shf)
-        shbtns.pack(fill="x", pady=4)
-        ttk.Button(shbtns, text="Apply",
-                   command=self.apply_shadowfade).pack(side="left", padx=4)
         self.shadowfade_status_var = tk.StringVar(value="")
         ttk.Label(shf, textvariable=self.shadowfade_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
@@ -895,9 +942,12 @@ class GeneratorGUI:
             self.state["mge fog start cells"] = self.fog_start_var.get().strip()
             self.state["mge fog end cells"] = self.fog_end_var.get().strip()
             save_state(self.state)
+            # the fog model the constants depend on is stock settings keys:
+            # written to every settings.cfg the app knows
+            self._write_settings_pairs(b"[Fog]", list(self.FOG_MODEL_PAIRS))
             self.fog_hint_var.set(self._fog_hint())
             self._log(f"fog constants written to the installed mge_fog.glsl: clear to {start} "
-                      f"cells, fully fogged at {end} cells (takes effect next game start)")
+                      f"cells, fully fogged at {end} cells; fog model keys set (takes effect next game start)")
             return
         if target == "mo2":
             where = "MO2 profile"
@@ -915,13 +965,68 @@ class GeneratorGUI:
             return
         pairs = [(b"mge fog start cells", self.fog_start_var.get().strip()),
                  (b"mge fog end cells", self.fog_end_var.get().strip())]
+        if hasattr(self, "uwfog_start_var"):
+            try:
+                uws, uwe = float(self.uwfog_start_var.get()), float(self.uwfog_end_var.get())
+            except ValueError:
+                messagebox.showerror("Error", "Underwater fog distances must be numbers (in cells).")
+                return
+            if uwe <= uws:
+                messagebox.showerror("Error", "Underwater 'fully fogged at' must be farther than 'clear water up to'.")
+                return
+            pairs += [(b"mge underwater fog start cells", self.uwfog_start_var.get().strip()),
+                      (b"mge underwater fog end cells", self.uwfog_end_var.get().strip())]
+        pairs += list(self.FOG_MODEL_PAIRS)
         self._write_settings_pairs(b"[Fog]", pairs, paths=[cfg])
         self.state["mge fog start cells"] = self.fog_start_var.get().strip()
         self.state["mge fog end cells"] = self.fog_end_var.get().strip()
+        if hasattr(self, "uwfog_start_var"):
+            self.state["mge underwater fog start cells"] = self.uwfog_start_var.get().strip()
+            self.state["mge underwater fog end cells"] = self.uwfog_end_var.get().strip()
         save_state(self.state)
         self.fog_hint_var.set(self._fog_hint())
         self._log(f"fog updated in {where} settings.cfg: clear to {start} cells, "
                   f"fully fogged at {end} cells (takes effect next game start)")
+
+    # The fog model the envelope depends on: the MGE fog path is exponential
+    # + radial with sky blending, and distant fog would replace the fog range
+    # the shaders read. Stock keys, both tiers.
+    FOG_MODEL_PAIRS = ((b"exponential fog", "true"), (b"radial fog", "true"),
+                       (b"sky blending", "true"), (b"use distant fog", "false"))
+
+    # The [Shaders] keys with no in-game control (quality + map auto-use):
+    # the reference values every acceptance sitting ran on.
+    GENERAL_LIGHTING_PAIRS = ((b"antialias alpha test", "true"), (b"soft particles", "true"),
+                              (b"weather particle occlusion", "true"),
+                              (b"apply lighting to environment maps", "true"),
+                              (b"auto use object normal maps", "true"),
+                              (b"auto use object specular maps", "true"),
+                              (b"auto use terrain normal maps", "true"),
+                              (b"auto use terrain specular maps", "true"))
+    # The [Shadows] constants with no in-game control.
+    GENERAL_SHADOWS_PAIRS = ((b"number of shadow maps", "3"), (b"shadow fade start", "0.9"),
+                             (b"normal offset distance", "8.0"), (b"polygon offset factor", "2"),
+                             (b"compute scene bounds", "bounds"))
+
+    def apply_general_lighting(self):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - the running game would overwrite the settings on exit.")
+            return
+        self._write_settings_pairs(b"[Shaders]", list(self.GENERAL_LIGHTING_PAIRS))
+        self.general_lighting_status_var.set("General lighting settings written - take effect next game start.")
+        self._log("general lighting settings written: "
+                  + ", ".join(k.decode() + " = " + v for k, v in self.GENERAL_LIGHTING_PAIRS))
+
+    def apply_general_shadows(self):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - the running game would overwrite the settings on exit.")
+            return
+        self._write_settings_pairs(b"[Shadows]", list(self.GENERAL_SHADOWS_PAIRS))
+        self.general_shadows_status_var.set("General shadows settings written - take effect next game start.")
+        self._log("general shadows settings written: "
+                  + ", ".join(k.decode() + " = " + v for k, v in self.GENERAL_SHADOWS_PAIRS))
 
     # ---------- lighting tab
     LIGHT_PRESETS = {
@@ -1957,6 +2062,13 @@ class GeneratorGUI:
 
     # ---------- in-game distant land toggle
     CACHE_KEY = "object paging disk cache dir"
+    DISTANT_TERRAIN_PAIRS = ((b"distant terrain", "true"), (b"object paging min size", "0.01"),
+                             (b"object paging active grid", "false"),
+                             (b"object paging landmark size", "300"),
+                             (b"object paging cache compression", "true"))
+    PRELOAD_PAIRS = ((b"preload num threads", "4"), (b"preload distance", "3000"),
+                     (b"cache expiry delay", "600"), (b"preload cell cache min", "24"),
+                     (b"preload cell cache max", "48"))
 
     def _settings_paths(self):
         profile = os.path.join(os.path.dirname(self.profile_var.get()), "settings.cfg")
@@ -2045,6 +2157,14 @@ class GeneratorGUI:
         # the cache lives inside the app's folder: everything the app produces
         # travels with it, and each engine's app instance owns its own cache
         cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
+        if enable:
+            # distant statics only exist under the engine's own distant
+            # terrain (the quad-tree world that owns object paging), so
+            # enabling in-game also switches that on, with the paging and
+            # cell-preload values the reference setup runs. Disabling leaves
+            # them: distant terrain is stock OpenMW's own feature.
+            self._write_settings_pairs(b"[Terrain]", list(self.DISTANT_TERRAIN_PAIRS))
+            self._write_settings_pairs(b"[Cells]", list(self.PRELOAD_PAIRS))
         changed = []
         for p in self._settings_paths():
             self._backup_config(p)

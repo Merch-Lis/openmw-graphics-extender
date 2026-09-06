@@ -519,10 +519,8 @@ class GeneratorGUI:
         ttk.Button(glf, text="Apply general lighting settings",
                    command=self.apply_general_lighting).pack(anchor="w", padx=6, pady=2)
         ttk.Label(glf, justify="left", text=(
-            "Writes the lighting quality keys that have no in-game control, at the values the\n"
-            "look was tuned with: anti-aliased alpha test, soft particles, weather particle\n"
-            "occlusion, lighting applied to environment maps, and automatic use of normal and\n"
-            "specular maps for objects and terrain. Takes effect next game start.")).pack(anchor="w", padx=6, pady=2)
+            "Anti-aliased alpha test; soft particles; weather particle occlusion; "
+            "lighting applied to environment maps.")).pack(anchor="w", padx=6, pady=2)
         self.general_lighting_status_var = tk.StringVar(value="")
         ttk.Label(glf, textvariable=self.general_lighting_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=2)
@@ -602,9 +600,8 @@ class GeneratorGUI:
         ttk.Button(shf, text="Apply general shadows settings",
                    command=self.apply_general_shadows).pack(anchor="w", padx=6, pady=2)
         ttk.Label(shf, justify="left", text=(
-            "Writes the shadow constants that have no in-game control, at the reference values:\n"
-            "three shadow maps, fade start 0.9, normal offset distance 8, polygon offset factor 2,\n"
-            "scene bounds computed from bounds. Takes effect next game start.")).pack(anchor="w", padx=6, pady=2)
+            "Shadow maps, fade start, normal offset distance, polygon offset factor, "
+            "scene bounds.")).pack(anchor="w", padx=6, pady=2)
         self.general_shadows_status_var = tk.StringVar(value="")
         ttk.Label(shf, textvariable=self.general_shadows_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=(2, 8))
@@ -1001,11 +998,7 @@ class GeneratorGUI:
     # the reference values every acceptance sitting ran on.
     GENERAL_LIGHTING_PAIRS = ((b"antialias alpha test", "true"), (b"soft particles", "true"),
                               (b"weather particle occlusion", "true"),
-                              (b"apply lighting to environment maps", "true"),
-                              (b"auto use object normal maps", "true"),
-                              (b"auto use object specular maps", "true"),
-                              (b"auto use terrain normal maps", "true"),
-                              (b"auto use terrain specular maps", "true"))
+                              (b"apply lighting to environment maps", "true"))
     # The [Shadows] constants with no in-game control.
     GENERAL_SHADOWS_PAIRS = ((b"number of shadow maps", "3"), (b"shadow fade start", "0.9"),
                              (b"normal offset distance", "8.0"), (b"polygon offset factor", "2"),

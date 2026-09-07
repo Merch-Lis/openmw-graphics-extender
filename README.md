@@ -28,3 +28,8 @@ Requirements
 ------------
 
 Windows, OpenMW 0.51.0. The distant-land tool must sit beside openmw.exe (it shares the engine's DLLs); the app installs its bundled copy there on the first Generate.
+
+License
+-------
+
+MIT, see LICENSE. The bundled openmw-distantlandtool.exe is part of the OpenMGE XE lighting fork of OpenMW and carries OpenMW's GPL-3.0.

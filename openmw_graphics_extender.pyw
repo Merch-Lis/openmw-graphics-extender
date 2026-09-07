@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Distant Land Generator: MGEXEgui-style front-end for OpenMW's
-mge-exact distant statics bake (Karl's patched engine, --distant-statics).
+mge-exact distant statics bake (the patched engine, --distant-statics).
 
 The mge-exact model: one session-resident layer of 4x4-cell supercells,
 three size classes (near/far/very far, each a minimum static size and an
@@ -53,7 +53,7 @@ DEFAULTS = {
     # no path baked in: the engine is found by location (the app sits beside
     # openmw.exe) or set on the Paths tab. A baked personal path made a fresh
     # install's app run the distant-land tool beside another engine, whose
-    # defaults.bin lacked the fork's keys (Karl's fatal error, 2026-09-07).
+    # defaults.bin lacked the fork's keys.
     "engine_exe": "",
 }
 
@@ -78,7 +78,7 @@ SHADOW_DEFAULTS = {"shadow map resolution": "1024",
 def _detect_tier():
     # The Redux Plus build of this app carries an "ogx_tier.txt" marker,
     # packaged into _internal by its own PyInstaller spec ("redux-plus"
-    # inside). One source builds both variants; the marker is the ONLY
+    # inside). One source builds both variants; the marker is the only
     # difference between the two specs, so the trimmed app can never
     # again exist without source (it did once, and was lost).
     for base in (getattr(sys, "_MEIPASS", None), TOOL_DIR):
@@ -98,7 +98,7 @@ TIER = _detect_tier()
 def _asset(name):
     """Path to a bundled asset: the PyInstaller bundle first, the folder beside
     the exe second. The bundled copy is what makes the window icon survive a
-    deploy that only carried the exe and _internal (Karl, 2026-09-05: the RP
+    deploy that only carried the exe and _internal (a Redux Plus
     launch copy showed Tk's default feather)."""
     for base in (getattr(sys, "_MEIPASS", None), TOOL_DIR):
         if base:
@@ -178,7 +178,7 @@ class GeneratorGUI:
             root.iconphoto(True, self._icon_img)
         except tk.TclError:
             pass
-        # Fonts scale with the true display DPI (per-monitor awareness
+        # Fonts scale with the true display dpi (per-monitor awareness
         # enabled in main()). The window is sized to the laid-out content
         # at the end of __init__, as large as necessary and no larger.
         self.ui_scale = root.winfo_fpixels("1i") / 96.0
@@ -211,8 +211,8 @@ class GeneratorGUI:
         # --- tabs
         nb = ttk.Notebook(root)
         nb.pack(fill="both", expand=True, padx=4, pady=4)
-        # each tab scrolls when its content outgrows the window (Karl,
-        # 2026-09-06: the Lighting tab was cut off at the screen clamp)
+        # each tab scrolls when its content outgrows the window (the tester,
+        #: the Lighting tab was cut off at the screen clamp)
         self._scroll_pages = []
         self._wheel_areas = {}
         root.bind_all("<MouseWheel>", self._on_wheel)
@@ -410,7 +410,7 @@ class GeneratorGUI:
         ttk.Button(thrrow, text="Default", width=7,
                    command=lambda: self.threads_var.set("4")).pack(side="left", padx=2)
         ttk.Button(thrrow, text="Apply now", command=self.apply_threads).pack(side="left", padx=8)
-        # one line, as Karl asked: 747 px, inside the window's existing
+        # one line, as the tester asked: 747 px, inside the window's existing
         # 1001 px request and narrower than this tab's mid-range label
         ttk.Label(runf, justify="left", text=(
             "How many pieces of generated distant land are read from disk at once after a load: "
@@ -497,7 +497,7 @@ class GeneratorGUI:
             # Stock engine: the envelope is not a settings key - it is two
             # constants at the top of the installed mge_fog.glsl. One
             # target, the install itself (the trimmed build's documented
-            # behaviour; see the Redux Plus package README).
+            # behaviour; see the Redux Plus package readme).
             ttk.Button(fogbtns, text="Apply",
                        command=lambda: self.apply_fog("shader")).pack(side="left", padx=4)
             self._fog_read_shader()
@@ -1151,7 +1151,7 @@ class GeneratorGUI:
         self._write_settings_pairs(b"[Post Processing]", [(b"hdr chain", val)])
         self._log(f"hdr chain = {val} written - takes effect next game start.")
 
-    # ---------- shadows (cloud fade): rewrites ONE define in the installed
+    # ---------- shadows (cloud fade): rewrites one define in the installed
     # shader, preserving the rest of the file byte-for-byte (the fog tab's
     # old constant-rewrite pattern). A settings.cfg key cannot carry this:
     # scene shaders cannot read new settings on a stock (Redux Plus) engine,
@@ -1381,7 +1381,7 @@ class GeneratorGUI:
 
     def _mo2_profiles_dir(self):
         # Portable MO2 keeps profiles beside the exe; non-portable instances
-        # keep them under %LOCALAPPDATA%/ModOrganizer/<instance>/profiles.
+        # keep them under %localappdata%/ModOrganizer/<instance>/profiles.
         d = self.state.get("mo2_dir")
         if d:
             p = os.path.join(d, "profiles")
@@ -1523,7 +1523,7 @@ class GeneratorGUI:
 
     # ---------- weather palette
 
-    # The MGE XE / MGG weather palette. NOT taste: the stock-exe sky
+    # The MGE XE / MGG weather palette. not taste: the stock-exe sky
     # classifier in mge_fog.glsl hardcodes four of these as anchors
     # (Clear fog/sky day, Cloudy fog/sky day) and reports zero
     # confidence for a palette that does not land on its segments, so
@@ -2085,7 +2085,7 @@ class GeneratorGUI:
     # Engine defaults (settings-default.cfg / defaults.bin), MGE XE-like:
     # near = small statics to fog range, far = medium statics twice that,
     # very far = landmarks to the horizon.
-    # Karl's reference rings (2026-09-07): 3 and 6 cells, landmarks to 60000
+    # the reference rings: 3 and 6 cells, landmarks to 60000
     CLASS_DEFAULTS = {
         "min size near": "150", "end near": "24576",
         "min size far": "400", "end far": "49152",
@@ -2508,8 +2508,8 @@ class GeneratorGUI:
 
 
 def _enable_dpi_awareness():
-    # Opt out of Windows DPI virtualization (which just blurs the whole
-    # window at >100% scaling); with this, Tk sees the true DPI and the
+    # Opt out of Windows dpi virtualization (which just blurs the whole
+    # window at >100% scaling); with this, Tk sees the true dpi and the
     # sizing code above scales the layout crisply instead.
     try:
         import ctypes

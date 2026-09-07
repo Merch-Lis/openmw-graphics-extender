@@ -20,7 +20,7 @@ Every Apply button changes only the keys it names; a test harness in the project
 Two builds
 ----------
 
-One source, `openmw_graphics_extender.pyw`, two PyInstaller builds: the Full build for the patched engine, and a Redux Plus build (marker `ogx_tier.txt` in `_internal`) that hides what a stock engine cannot read and rewrites shader constants where the Full build writes settings keys. `BUILD.md` has the recipe.
+One source, `openmw_graphics_extender.pyw`, two PyInstaller builds: the Full build for the patched engine, and a Redux Plus build (marker `ogx_tier.txt` in `_internal`) that hides what a stock engine cannot read and rewrites shader constants where the Full build writes settings keys. `build.md` has the recipe.
 
 `legacy/` keeps the standalone Distant Land Generator the app grew out of, for the record.
 

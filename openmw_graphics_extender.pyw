@@ -1438,8 +1438,7 @@ class GeneratorGUI:
         if not ra:
             return None
         if not folder:
-            self.depth_status_var.set("The OMGE XE Post-processing folder is not registered in\n" + cfg
-                                      + "\n(no data= line holds shaders/MGE_fog_volumetric.omwfx). Register it first.")
+            self.depth_status_var.set("No OMGE XE Redux folder in the load order of " + cfg)
             return None
         have = ra.current_fingerprint(folder)
         live = ra.fingerprint(cfg)

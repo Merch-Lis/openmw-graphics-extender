@@ -243,7 +243,13 @@ class GeneratorGUI:
             nb.hide(page_oego)
             _page_depth, tab_depth = self._scrollable_tab(nb, "Water")
             self._build_depth_tab(tab_depth)
-            nb.select(_page_depth)
+            # the Redux Fog tab: the engine-fog block the pass is calibrated to, as a settings.cfg button
+            # (Karl, 2026-09-21); placed before Lighting, the Water tab before Paths
+            _page_rfog, tab_rfog = self._scrollable_tab(nb, "Fog")
+            self._build_redux_fog_tab(tab_rfog)
+            nb.insert(_page_light, _page_rfog)
+            nb.insert(_page_paths, _page_depth)
+            nb.select(_page_rfog)
             root.title(root.title() + " (Redux)")
 
         # --- OEGO tab: Kart's engine-level performance features
@@ -1397,6 +1403,101 @@ class GeneratorGUI:
                 save_state(self.state)
 
     # ------------------------------------------------------------------ Redux: the water depth atlas
+    # The Redux tier's [Fog] block: the stock engine's distant fog ON with a fixed range. The fog pass reads the frame
+    # the engine already fogged, undoes that fog per pixel from the live range and re-fogs with MGE XE's law; the
+    # water's reflected land carries the engine's fog at its true mirrored distance, which the pass undoes there. A
+    # range that swings with the weather (distant fog off) breaks that, and a weather with fog depth 0 gives an
+    # infinite range that switches the reflection correction off. The package's settings fragment carries the same
+    # ten keys; build_packages holds this tuple equal to it.
+    REDUX_FOG_PAIRS = ((b"exponential fog", "true"), (b"radial fog", "true"),
+                       (b"sky blending", "false"), (b"use distant fog", "true"),
+                       (b"distant land fog start", "12288"), (b"distant land fog end", "36864"),
+                       (b"distant interior fog start", "0"), (b"distant interior fog end", "81920"),
+                       (b"distant underwater fog start", "-4096"), (b"distant underwater fog end", "2457.6"))
+
+    def _build_redux_fog_tab(self, tab):
+        f = self._section(tab, "Engine fog for the Redux fog pass")
+        ttk.Label(f, justify="left", text=(
+            "The fog pass works on the frame the engine has already fogged: it removes the engine's distant fog from\n"
+            "every pixel and re-fogs it with MGE XE's law, on the water's reflections too. For that the engine's fog\n"
+            "range must be fixed and known. These ten [Fog] keys set it (the same block the package's settings\n"
+            "fragment carries); the fog's density and colours themselves are the pass's own, dialled in F2."
+        )).pack(anchor="w", padx=6, pady=2)
+        ttk.Label(f, justify="left", foreground="#555", text="\n".join(
+            "    " + k.decode() + " = " + v for k, v in self.REDUX_FOG_PAIRS)).pack(anchor="w", padx=6, pady=2)
+        self.rfog_status_var = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.rfog_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
+        row = ttk.Frame(f)
+        row.pack(fill="x", padx=4, pady=4)
+        ttk.Button(row, text="Update OpenMW settings.cfg",
+                   command=lambda: self.apply_redux_fog("default")).pack(side="left", padx=4)
+        ttk.Button(row, text="Update MO2 settings.cfg",
+                   command=lambda: self.apply_redux_fog("mo2")).pack(side="left", padx=4)
+        ttk.Button(row, text="Check", command=self._redux_fog_read_current).pack(side="left", padx=4)
+        ttk.Label(tab, justify="left", text=(
+            "Takes effect next game start. Close OpenMW before updating - the running game writes its own settings on exit."
+        )).pack(anchor="w", padx=12, pady=4)
+        # the Paths tab (profile_var) is built after this tab; read once the window is up, like the depth tab
+        self.root.after(400, self._redux_fog_read_current)
+
+    def _redux_fog_target(self, target):
+        """The settings.cfg a button aims at: (label, path) or (label, None) with the error already shown."""
+        if target == "mo2":
+            where = "MO2 profile"
+            pdir = self._mo2_profiles_dir()
+            if not self.state.get("mo2_dir") or not pdir or not self.mo2_profile_var.get():
+                messagebox.showerror("Error", "Set the Mod Organizer 2 path (and pick a profile) "
+                                              "on the Paths tab first.")
+                return where, None
+            cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
+        else:
+            where = "OpenMW default"
+            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+        if not os.path.isfile(cfg):
+            messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
+            return where, None
+        return where, cfg
+
+    def _redux_fog_read_current(self):
+        """Every settings.cfg the Paths tab implies (the profile's, then Documents): which of the ten keys differ."""
+        paths = self._settings_paths()
+        if not paths:
+            self.rfog_status_var.set("No settings.cfg found - set the openmw.cfg location on the Paths tab.")
+            return
+        want = {k.decode(): v for k, v in self.REDUX_FOG_PAIRS}
+        lines = []
+        for sp in paths:
+            have = {}
+            section = ""
+            with open(sp, "r", encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    s = ln.strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        section = s
+                    elif section == "[Fog]" and "=" in s:
+                        k, v = s.split("=", 1)
+                        have[k.strip()] = v.strip()
+            diff = [k for k, v in want.items() if have.get(k) != v]
+            if not diff:
+                lines.append(f"{sp}: all ten keys at the Redux values.")
+            else:
+                shown = ", ".join(f"{k} = {have.get(k, '(absent)')}" for k in diff[:4])
+                more = f" and {len(diff) - 4} more" if len(diff) > 4 else ""
+                lines.append(f"{sp}: {len(diff)} of ten keys differ - {shown}{more}.")
+        self.rfog_status_var.set("\n".join(lines))
+
+    def apply_redux_fog(self, target):
+        if self._game_running():
+            messagebox.showwarning("Game running",
+                                   "Close OpenMW first - the running game would overwrite the settings on exit.")
+            return
+        where, cfg = self._redux_fog_target(target)
+        if not cfg:
+            return
+        self._write_settings_pairs(b"[Fog]", list(self.REDUX_FOG_PAIRS), paths=[cfg])
+        self._log(f"Redux [Fog] block written to the {where} settings.cfg ({cfg}) - takes effect next game start.")
+        self._redux_fog_read_current()
+
     def _build_depth_tab(self, tab):
         f = self._section(tab, "Distant land reflections")
         ttk.Label(f, justify="left", text=(

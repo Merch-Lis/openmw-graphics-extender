@@ -1416,29 +1416,14 @@ class GeneratorGUI:
                        (b"distant underwater fog start", "-4096"), (b"distant underwater fog end", "2457.6"))
 
     def _build_redux_fog_tab(self, tab):
-        f = self._section(tab, "Engine fog for the Redux fog pass")
-        ttk.Label(f, justify="left", text=(
-            "The fog pass works on the frame the engine has already fogged: it removes the engine's distant fog from\n"
-            "every pixel and re-fogs it with MGE XE's law, on the water's reflections too. For that the engine's fog\n"
-            "range must be fixed and known. These ten [Fog] keys set it (the same block the package's settings\n"
-            "fragment carries); the fog's density and colours themselves are the pass's own, dialled in F2."
-        )).pack(anchor="w", padx=6, pady=2)
-        ttk.Label(f, justify="left", foreground="#555", text="\n".join(
-            "    " + k.decode() + " = " + v for k, v in self.REDUX_FOG_PAIRS)).pack(anchor="w", padx=6, pady=2)
-        self.rfog_status_var = tk.StringVar(value="")
-        ttk.Label(f, textvariable=self.rfog_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
+        f = self._section(tab, "Engine fog settings")
         row = ttk.Frame(f)
         row.pack(fill="x", padx=4, pady=4)
         ttk.Button(row, text="Update OpenMW settings.cfg",
                    command=lambda: self.apply_redux_fog("default")).pack(side="left", padx=4)
         ttk.Button(row, text="Update MO2 settings.cfg",
                    command=lambda: self.apply_redux_fog("mo2")).pack(side="left", padx=4)
-        ttk.Button(row, text="Check", command=self._redux_fog_read_current).pack(side="left", padx=4)
-        ttk.Label(tab, justify="left", text=(
-            "Takes effect next game start. Close OpenMW before updating - the running game writes its own settings on exit."
-        )).pack(anchor="w", padx=12, pady=4)
-        # the Paths tab (profile_var) is built after this tab; read once the window is up, like the depth tab
-        self.root.after(400, self._redux_fog_read_current)
+        ttk.Label(tab, justify="left", text="Close OpenMW before updating.").pack(anchor="w", padx=12, pady=4)
 
     def _redux_fog_target(self, target):
         """The settings.cfg a button aims at: (label, path) or (label, None) with the error already shown."""
@@ -1458,34 +1443,6 @@ class GeneratorGUI:
             return where, None
         return where, cfg
 
-    def _redux_fog_read_current(self):
-        """Every settings.cfg the Paths tab implies (the profile's, then Documents): which of the ten keys differ."""
-        paths = self._settings_paths()
-        if not paths:
-            self.rfog_status_var.set("No settings.cfg found - set the openmw.cfg location on the Paths tab.")
-            return
-        want = {k.decode(): v for k, v in self.REDUX_FOG_PAIRS}
-        lines = []
-        for sp in paths:
-            have = {}
-            section = ""
-            with open(sp, "r", encoding="utf-8", errors="replace") as fh:
-                for ln in fh:
-                    s = ln.strip()
-                    if s.startswith("[") and s.endswith("]"):
-                        section = s
-                    elif section == "[Fog]" and "=" in s:
-                        k, v = s.split("=", 1)
-                        have[k.strip()] = v.strip()
-            diff = [k for k, v in want.items() if have.get(k) != v]
-            if not diff:
-                lines.append(f"{sp}: all ten keys at the Redux values.")
-            else:
-                shown = ", ".join(f"{k} = {have.get(k, '(absent)')}" for k in diff[:4])
-                more = f" and {len(diff) - 4} more" if len(diff) > 4 else ""
-                lines.append(f"{sp}: {len(diff)} of ten keys differ - {shown}{more}.")
-        self.rfog_status_var.set("\n".join(lines))
-
     def apply_redux_fog(self, target):
         if self._game_running():
             messagebox.showwarning("Game running",
@@ -1496,7 +1453,6 @@ class GeneratorGUI:
             return
         self._write_settings_pairs(b"[Fog]", list(self.REDUX_FOG_PAIRS), paths=[cfg])
         self._log(f"Redux [Fog] block written to the {where} settings.cfg ({cfg}) - takes effect next game start.")
-        self._redux_fog_read_current()
 
     def _build_depth_tab(self, tab):
         f = self._section(tab, "Distant land reflections")
@@ -1511,7 +1467,6 @@ class GeneratorGUI:
         row.pack(fill="x", padx=4, pady=4)
         self.depth_bake_btn = ttk.Button(row, text="Bake for my load order", command=self.bake_depth_atlas)
         self.depth_bake_btn.pack(side="left", padx=4)
-        ttk.Button(row, text="Check", command=self._depth_read_current).pack(side="left", padx=4)
         self.depth_auto_var = tk.BooleanVar(value=bool(self.state.get("depth_auto_bake", True)))
         ttk.Checkbutton(f, text="Bake automatically when this app starts and the load order has changed",
                         variable=self.depth_auto_var, command=self._depth_auto_changed).pack(anchor="w", padx=6, pady=2)

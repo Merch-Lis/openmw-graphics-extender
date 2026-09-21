@@ -241,7 +241,7 @@ class GeneratorGUI:
             nb.hide(page_fog)
             nb.hide(_page_water)
             nb.hide(page_oego)
-            _page_depth, tab_depth = self._scrollable_tab(nb, "Water depth")
+            _page_depth, tab_depth = self._scrollable_tab(nb, "Water")
             self._build_depth_tab(tab_depth)
             nb.select(_page_depth)
             root.title(root.title() + " (Redux)")
@@ -620,21 +620,24 @@ class GeneratorGUI:
         ttk.Label(shf, textvariable=self.general_shadows_status_var,
                   justify="left").pack(anchor="w", padx=6, pady=(2, 8))
         self.shadowfade_var = tk.BooleanVar(value=True)
-        shfrow = ttk.Frame(shf)
-        shfrow.pack(fill="x", padx=6, pady=2)
-        ttk.Checkbutton(shfrow, text="Fade shadows under cloud cover",
-                        variable=self.shadowfade_var).pack(side="left")
-        ttk.Button(shfrow, text="Apply",
-                   command=self.apply_shadowfade).pack(side="left", padx=8)
-        ttk.Label(shf, justify="left", text=(
-            "On = shadows fade to half as dark during overcast and storm weather\n"
-            "(MGE XE-like behaviour).\n"
-            "Off = regular shadows in every weather (base OpenMW behaviour)."
-        )).pack(anchor="w", padx=6, pady=2)
         self.shadowfade_status_var = tk.StringVar(value="")
-        ttk.Label(shf, textvariable=self.shadowfade_status_var,
-                  justify="left").pack(anchor="w", padx=6, pady=2)
-        self._shadowfade_read_current()
+        if TIER != "redux":
+            # the cloud-cover fade is an option line in the installed compatibility shaders (the overlay);
+            # Redux runs the stock shaders and has no such line (Karl, 2026-09-21)
+            shfrow = ttk.Frame(shf)
+            shfrow.pack(fill="x", padx=6, pady=2)
+            ttk.Checkbutton(shfrow, text="Fade shadows under cloud cover",
+                            variable=self.shadowfade_var).pack(side="left")
+            ttk.Button(shfrow, text="Apply",
+                       command=self.apply_shadowfade).pack(side="left", padx=8)
+            ttk.Label(shf, justify="left", text=(
+                "On = shadows fade to half as dark during overcast and storm weather\n"
+                "(MGE XE-like behaviour).\n"
+                "Off = regular shadows in every weather (base OpenMW behaviour)."
+            )).pack(anchor="w", padx=6, pady=2)
+            ttk.Label(shf, textvariable=self.shadowfade_status_var,
+                      justify="left").pack(anchor="w", padx=6, pady=2)
+            self._shadowfade_read_current()
 
         # --- the rest of the Shadows section: sharpness, distance and the
         # detail split. Stock OpenMW keys, so both tiers get them. Size and
@@ -1395,13 +1398,11 @@ class GeneratorGUI:
 
     # ------------------------------------------------------------------ Redux: the water depth atlas
     def _build_depth_tab(self, tab):
-        f = self._section(tab, "Water depth atlas for the Redux fog pass")
+        f = self._section(tab, "Distant land reflections")
         ttk.Label(f, justify="left", text=(
-            "Beyond 1.3 km the fog pass reads the water's depth from a pre-baked atlas of the terrain under the\n"
-            "water. The shipped atlas was baked from the base game and its expansions; if your load order adds or\n"
-            "removes land near water (landmass mods), bake it again here so the shallow-water fade follows YOUR\n"
-            "coastlines. A bake reads every plugin's land records (about ten seconds) and writes two textures into\n"
-            "the OMGE XE Post-processing folder; the previous atlas is kept beside them as .bak."
+            "Distant land reflections can either rely on real-time depth calculations or the pre-baked atlas of the\n"
+            "terrain under the water (toggleable in the F2 menu in the \"MGE_fog_volumetric\" pass). The latter is less\n"
+            "prone to artefacts but requires rebaking if any landmass mods are added."
         )).pack(anchor="w", padx=6, pady=2)
         self.depth_status_var = tk.StringVar(value="")
         ttk.Label(f, textvariable=self.depth_status_var, justify="left").pack(anchor="w", padx=6, pady=2)

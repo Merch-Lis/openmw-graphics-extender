@@ -78,9 +78,10 @@ SHADOW_DEFAULTS = {"shadow map resolution": "1024",
 def _detect_tier():
     # The Redux Plus build of this app carries an "ogx_tier.txt" marker,
     # packaged into _internal by its own PyInstaller spec ("redux-plus"
-    # inside). One source builds both variants; the marker is the only
-    # difference between the two specs, so the trimmed app can never
-    # again exist without source (it did once, and was lost).
+    # inside); the Redux build carries "redux". One source builds all three
+    # variants; the marker is the only difference between the specs, so a
+    # trimmed app can never again exist without source (it did once, and
+    # was lost).
     for base in (getattr(sys, "_MEIPASS", None), TOOL_DIR):
         if not base:
             continue
@@ -231,6 +232,19 @@ class GeneratorGUI:
             nb.hide(page_oego)
             nb.select(page_fog)
             root.title(root.title() + " (Redux Plus)")
+        elif TIER == "redux":
+            # The Redux build: a stock install with stock shaders - no distant
+            # land, no OEGO, no fog constants and no water switches to rewrite
+            # (the fog pass's own dials are in F2). What remains: the two
+            # openmw.cfg blocks (Lighting) and the water depth atlas bake.
+            nb.hide(page_dl)
+            nb.hide(page_fog)
+            nb.hide(_page_water)
+            nb.hide(page_oego)
+            _page_depth, tab_depth = self._scrollable_tab(nb, "Water depth")
+            self._build_depth_tab(tab_depth)
+            nb.select(_page_depth)
+            root.title(root.title() + " (Redux)")
 
         # --- OEGO tab: Kart's engine-level performance features
         oegof = self._section(
@@ -584,7 +598,7 @@ class GeneratorGUI:
         # fork engine capability - stock 0.51 has no fp16 post path and no
         # reader for 'hdr chain', so on RP the option would write an inert
         # key; hidden there like the displaced-geometry option)
-        if TIER != "redux-plus":
+        if TIER == "full":
             ppf = self._section(tab_light, "Post-processing precision")
             self.hdr_chain_var = tk.BooleanVar(value=self._read_hdr_chain())
             ttk.Checkbutton(ppf, text="16-bit effects chain (settings.cfg: 'hdr chain')",
@@ -1378,6 +1392,100 @@ class GeneratorGUI:
                 self.state["mo2_dir"] = mo2root
                 self.state["mo2_profile"] = parts[i + 1]
                 save_state(self.state)
+
+    # ------------------------------------------------------------------ Redux: the water depth atlas
+    def _build_depth_tab(self, tab):
+        f = self._section(tab, "Water depth atlas for the Redux fog pass")
+        ttk.Label(f, justify="left", text=(
+            "Beyond 1.3 km the fog pass reads the water's depth from a pre-baked atlas of the terrain under the\n"
+            "water. The shipped atlas was baked from the base game and its expansions; if your load order adds or\n"
+            "removes land near water (landmass mods), bake it again here so the shallow-water fade follows YOUR\n"
+            "coastlines. A bake reads every plugin's land records (about ten seconds) and writes two textures into\n"
+            "the OMGE XE Post-processing folder; the previous atlas is kept beside them as .bak."
+        )).pack(anchor="w", padx=6, pady=2)
+        self.depth_status_var = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.depth_status_var, justify="left").pack(anchor="w", padx=6, pady=2)
+        row = ttk.Frame(f)
+        row.pack(fill="x", padx=4, pady=4)
+        self.depth_bake_btn = ttk.Button(row, text="Bake for my load order", command=self.bake_depth_atlas)
+        self.depth_bake_btn.pack(side="left", padx=4)
+        ttk.Button(row, text="Check", command=self._depth_read_current).pack(side="left", padx=4)
+        self.depth_auto_var = tk.BooleanVar(value=bool(self.state.get("depth_auto_bake", True)))
+        ttk.Checkbutton(f, text="Bake automatically when this app starts and the load order has changed",
+                        variable=self.depth_auto_var, command=self._depth_auto_changed).pack(anchor="w", padx=6, pady=2)
+        self.depth_log_var = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.depth_log_var, justify="left", foreground="#555").pack(anchor="w", padx=6, pady=2)
+        self.root.after(400, self._depth_startup)
+
+    def _depth_module(self):
+        try:
+            import redux_atlas
+            return redux_atlas
+        except ImportError as e:
+            self.depth_status_var.set(f"The bake module is missing from this build ({e}).")
+            return None
+
+    def _depth_folder(self):
+        ra = self._depth_module()
+        cfg = self.profile_var.get()
+        if not ra or not os.path.isfile(cfg):
+            return None, None, None
+        return ra, cfg, ra.find_data_folder(cfg)
+
+    def _depth_read_current(self):
+        ra, cfg, folder = self._depth_folder()
+        if not ra:
+            return None
+        if not folder:
+            self.depth_status_var.set("The OMGE XE Post-processing folder is not registered in\n" + cfg
+                                      + "\n(no data= line holds shaders/MGE_fog_volumetric.omwfx). Register it first.")
+            return None
+        have = ra.current_fingerprint(folder)
+        live = ra.fingerprint(cfg)
+        n = len(ra.content_files(cfg))
+        if have is None:
+            state = "the SHIPPED atlas (never baked here)"
+        elif have == live:
+            state = "baked for THIS load order - up to date"
+        else:
+            state = "baked for a DIFFERENT load order - bake again"
+        self.depth_status_var.set(f"Atlas in {folder}\n{state}; {n} plugins with land in the current load order.")
+        return have != live
+
+    def _depth_auto_changed(self):
+        self.state["depth_auto_bake"] = bool(self.depth_auto_var.get())
+        save_state(self.state)
+
+    def _depth_startup(self):
+        stale = self._depth_read_current()
+        if stale and self.depth_auto_var.get():
+            self.bake_depth_atlas(auto=True)
+
+    def bake_depth_atlas(self, auto=False):
+        ra, cfg, folder = self._depth_folder()
+        if not ra or not folder:
+            self._depth_read_current()
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - the atlas is read at game start only.")
+            return
+        self.depth_bake_btn.state(["disabled"])
+        self.depth_log_var.set("baking..." + (" (the load order changed since the last bake)" if auto else ""))
+        lines = []
+
+        def log(s):
+            lines.append(s)
+            self.root.after(0, lambda: self.depth_log_var.set("\n".join(lines[-4:])))
+
+        def work():
+            try:
+                meta = ra.bake_atlas(cfg, folder, log=log)
+                msg = f"done in {meta['seconds']} s: {meta['tiles']} coastal cells, atlas {meta['atlas_size']} px"
+            except Exception as e:  # shown, never swallowed
+                msg = f"bake FAILED: {e}"
+            self.root.after(0, lambda: (self.depth_log_var.set(msg), self.depth_bake_btn.state(["!disabled"]),
+                                        self._depth_read_current()))
+        threading.Thread(target=work, daemon=True).start()
 
     def _mo2_profiles_dir(self):
         # Portable MO2 keeps profiles beside the exe; non-portable instances
@@ -2528,6 +2636,15 @@ def _enable_dpi_awareness():
 
 def main():
     _enable_dpi_awareness()
+    if "--bake-atlas" in sys.argv:
+        # headless: python openmw_graphics_extender.pyw --bake-atlas <openmw.cfg> <data folder>
+        # (the gate simulations/check_ogx_atlas_bake.py compares this to the repo's bake byte for byte)
+        i = sys.argv.index("--bake-atlas")
+        cfg, out = sys.argv[i + 1], sys.argv[i + 2]
+        import redux_atlas
+        meta = redux_atlas.bake_atlas(cfg, out, log=print, keep_backup="--no-backup" not in sys.argv)
+        print(json.dumps({k: meta[k] for k in ("tiles", "atlas_size", "fingerprint", "seconds")}))
+        return
     if "--dry-run" in sys.argv:
         # headless self-test: build the scratch config and print the command
         root = tk.Tk()

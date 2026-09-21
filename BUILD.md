@@ -14,7 +14,7 @@ Build both (from _build_work; PyInstaller onedir):
     python -m PyInstaller "OpenMW Graphics Extender RP.spec" --distpath ../_build_dist_rp --noconfirm
     python -m PyInstaller "OpenMW Graphics Extender Redux.spec" --distpath ../_build_dist_redux --noconfirm
 
-The third variant (2026-09-21, plan 7.96): the marker "redux" (ogx_tier_redux/). Paths + Lighting + a Water depth
+The third variant: the marker "redux" (ogx_tier_redux/). Paths + Lighting + a Water depth
 tab that bakes the Redux fog pass's depth atlas from the profile's load order through redux_atlas.py (beside the
 .pyw; numpy + Pillow enter this bundle only, via the spec's hiddenimports and pathex). Headless form:
 `OpenMW Graphics Extender.exe --bake-atlas <openmw.cfg> <data folder> [--no-backup]`; the knowledge repo's

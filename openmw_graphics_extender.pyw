@@ -243,8 +243,8 @@ class GeneratorGUI:
             nb.hide(page_oego)
             _page_depth, tab_depth = self._scrollable_tab(nb, "Water")
             self._build_depth_tab(tab_depth)
-            # the Redux Fog tab: the engine-fog block the pass is calibrated to, as a settings.cfg button
-            # (Karl, 2026-09-21); placed before Lighting, the Water tab before Paths
+            # the Redux Fog tab: the engine-fog block the pass is calibrated to, as a settings.cfg button;
+            # placed before Lighting, the Water tab before Paths
             _page_rfog, tab_rfog = self._scrollable_tab(nb, "Fog")
             self._build_redux_fog_tab(tab_rfog)
             nb.insert(_page_light, _page_rfog)
@@ -629,7 +629,7 @@ class GeneratorGUI:
         self.shadowfade_status_var = tk.StringVar(value="")
         if TIER != "redux":
             # the cloud-cover fade is an option line in the installed compatibility shaders (the overlay);
-            # Redux runs the stock shaders and has no such line (Karl, 2026-09-21)
+            # Redux runs the stock shaders and has no such line
             shfrow = ttk.Frame(shf)
             shfrow.pack(fill="x", padx=6, pady=2)
             ttk.Checkbutton(shfrow, text="Fade shadows under cloud cover",

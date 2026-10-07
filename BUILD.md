@@ -20,6 +20,23 @@ tab that bakes the Redux fog pass's depth atlas from the profile's load order th
 `OpenMW Graphics Extender.exe --bake-atlas <openmw.cfg> <data folder> [--no-backup]`; the knowledge repo's
 simulations/check_ogx_atlas_bake.py holds it byte-identical to scripts/bake_water_depth_atlas.py.
 
+All three are rebuilt from the one source on every change, including a change
+that only the Full variant shows. The Distant Land tab must stay hidden on
+Redux Plus and Redux; check it in the smoke test.
+
+The distant land tool (openmw-distantlandtool.exe) is not part of these builds.
+The app keeps a copy in its own folder and installs it beside openmw.exe on
+every Generate; that copy must come from the same engine build as the
+openmw.exe it sits beside (the tool refuses another build's list of settings,
+and the app then reports "different versions"). The packages and the test
+installs get it from the knowledge repo's build and deploy scripts.
+
+The engine's list of settings is OGXdefaults.bin; the install's defaults.bin
+is stock OpenMW's, read by OpenMW's own launcher and tools. The app asks the
+engine what it can do by reading that list: it reads OGXdefaults.bin where
+there is one, and defaults.bin only beside an older engine, which kept its
+list there.
+
 Ship - do not hand-copy. One command does all five locations as whole
 onedir folders, with per-destination marker and hash verification:
 

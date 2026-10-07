@@ -26,6 +26,7 @@ interruptible and resumable (already-written chunks are served from disk on
 the next run).
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -50,6 +51,9 @@ STATE_FILE = os.path.join(TOOL_DIR, "distant_land_generator.json")
 
 DEFAULTS = {
     "profile_cfg": "",
+    # an openmw.cfg picked by hand on the Paths tab, for a configuration kept
+    # neither in Documents\My Games\OpenMW nor in a Mod Organizer 2 profile
+    "custom_cfg": "",
     # no path baked in: the engine is found by location (the app sits beside
     # openmw.exe) or set on the Paths tab. A baked personal path made a fresh
     # install's app run the distant-land tool beside another engine, whose
@@ -128,6 +132,42 @@ def save_state(state):
         pass
 
 
+def is_access_denied(exc):
+    """True when Windows refused a write for lack of rights (error 5), as
+    opposed to a full disk, a missing path or a file another program holds
+    open (error 32, which Python also reports as PermissionError)."""
+    winerror = getattr(exc, "winerror", None)
+    return winerror == 5 or (isinstance(exc, PermissionError) and winerror is None)
+
+
+def probe_write(folder):
+    """Create and remove a small file in `folder` (made if absent). Returns
+    None when the folder can be written, else the OSError that stopped it."""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".ogx-write-test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+    except OSError as exc:
+        return exc
+    return None
+
+
+def denied_line(folder):
+    return ("The app could not write to %s (access denied). Run the app as administrator, "
+            "or move OpenMW out of Program Files." % folder)
+
+
+DENIED_STEPS = (
+    "This usually happens when OpenMW is installed in Program Files.%s\n\n"
+    "To fix it, do one of the following:\n"
+    "1. Close this app, right-click OpenMW Graphics Extender.exe and choose "
+    "\"Run as administrator\", then try again.\n"
+    "2. Or move your OpenMW folder out of Program Files (for example to "
+    "C:\\Games\\OpenMW), then set the new openmw.exe location on the Paths tab.")
+
+
 def parse_openmw_cfg(path):
     """Return (all lines, ordered content names, data dirs)."""
     lines, content, data_dirs = [], [], []
@@ -162,6 +202,12 @@ class GeneratorGUI:
         self.state = load_state()
         self.proc = None
         self.scratch = None
+        self.denied_note = None      # the access-denied line for the warnings window
+        # A write that Windows refuses inside a button handler would otherwise
+        # vanish (a windowed app has no console): every such failure goes
+        # through one message.
+        root.report_callback_exception = self._on_callback_error
+        root.after(300, self._startup_write_check)
         self._backed_up = set()      # config files already backed up this launch
         self.plugins = []  # list of dicts: name, var(tk.BooleanVar), in_load_order, order_idx
         self.sort_mode = tk.StringVar(value="load order")
@@ -208,6 +254,15 @@ class GeneratorGUI:
         if self.misplaced and os.path.isfile(self.state.get("engine_exe") or ""):
             self.engine_exe = self.state["engine_exe"]
             self.misplaced = False
+        # Which distant land this engine draws. An engine that lists the
+        # store-once key reads the newer layout (each model once and lists of
+        # where it stands); Generate, the in-game switch and the checks then
+        # all work on that layout. Any other engine: everything as before.
+        self.store_once = self._engine_declares(self.ONCE_KEY)
+        # On such an engine the picture ends where the landmarks do: the
+        # "Visible until" of the very far class is also written as the engine's
+        # distant land distance (how far the land and the camera reach).
+        self.ends_picture = self._engine_declares(self.DLDIST_KEY)
 
         # --- tabs
         nb = ttk.Notebook(root)
@@ -323,10 +378,15 @@ class GeneratorGUI:
         self.resolved_var = tk.StringVar(value="")
         ttk.Entry(paths, textvariable=self.resolved_var, width=78, state="readonly").grid(
             row=3, column=1, sticky="we", padx=4)
+        # an openmw.cfg kept anywhere else: picked by hand, like the two
+        # programs above; Automatic goes back to the rule in the text below
+        ttk.Button(paths, text="Locate...", command=self._pick_cfg).grid(row=3, column=2, padx=2)
+        ttk.Button(paths, text="Automatic", command=self._reset_cfg).grid(row=3, column=3, padx=2)
         ttk.Label(paths, justify="left", text=(
             "The app reads/writes the selected MO2 profile's configuration when Mod Organizer 2\n"
-            "is set above; otherwise the OpenMW default location (Documents\\My Games\\OpenMW)."
-        )).grid(row=4, column=0, columnspan=3, sticky="w", padx=4, pady=4)
+            "is set above; otherwise the OpenMW default location (Documents\\My Games\\OpenMW).\n"
+            "Locate... picks an openmw.cfg kept anywhere else; Automatic returns to the rule above."
+        )).grid(row=4, column=0, columnspan=4, sticky="w", padx=4, pady=4)
         paths.columnconfigure(1, weight=1)
 
         # --- logs & diagnostics frame
@@ -389,7 +449,11 @@ class GeneratorGUI:
         classes.pack(fill="x", padx=4, pady=2)
         ttk.Label(classes, text="Size class").grid(row=0, column=0, sticky="w", padx=4)
         ttk.Label(classes, text="Min static size (game units)").grid(row=0, column=1, sticky="w", padx=4)
-        ttk.Label(classes, text="Visible until (game units, 0 = horizon)").grid(row=0, column=2, sticky="w", padx=4)
+        # beside an engine with the newer distant land the landmarks' distance
+        # is the far end of everything, so 0 on the other two rows means "as
+        # far as the landmarks" and the landmarks' own row needs a distance
+        ttk.Label(classes, text="Visible until (game units, 0 = as far as landmarks)" if self.ends_picture
+                  else "Visible until (game units, 0 = horizon)").grid(row=0, column=2, sticky="w", padx=4)
         self.class_vars = {}
         for row, (label, sizekey, endkey) in enumerate((
                 ("Near (small statics)", "min size near", "end near"),
@@ -399,7 +463,10 @@ class GeneratorGUI:
             # spinbox + its Default button packed tightly in one cell, like
             # the value/Default pairs on the other tabs
             for col, key in ((1, sizekey), (2, endkey)):
-                var = tk.StringVar(value=self.state.get(key) or self.CLASS_DEFAULTS[key])
+                default = self.CLASS_DEFAULTS[key]
+                if self.ends_picture and key == "end very far":
+                    default = self.DLDIST_DEFAULT
+                var = tk.StringVar(value=self.state.get(key) or default)
                 var.trace_add("write", lambda *a, k=key, v=var: self._save_class(k, v))
                 self.class_vars[key] = var
                 cell = ttk.Frame(classes)
@@ -407,13 +474,64 @@ class GeneratorGUI:
                 ttk.Spinbox(cell, textvariable=var, width=10, from_=0, to=500000,
                             increment=50 if col == 1 else 4096).pack(side="left")
                 ttk.Button(cell, text="Default", width=7,
-                           command=lambda k=key, v=var: v.set(self.CLASS_DEFAULTS[k])).pack(
+                           command=lambda d=default, v=var: v.set(d)).pack(
                     side="left", padx=2)
+        # The distances are read by the game at its start and need no new
+        # generation, so they have their own button: in a row of its own under
+        # the table, at the left edge of the first column, level with the cell
+        # loading block's "Apply now". It spans two columns so that its width
+        # does not set the first column's.
+        ttk.Button(classes, text="Apply distances now", command=self.apply_class_ends).grid(
+            row=4, column=0, columnspan=2, sticky="w", padx=4, pady=1)
+        if self.ends_picture:
+            self._picture_end_read_current()
+        # Cell loading: OpenMW's own five [Cells] settings, the user's to set.
+        # Nothing else in the app writes them. The block stands in the empty
+        # space to the right of the class table so that the tab is no taller:
+        # rows of its own would push Generate below the window's edge on a
+        # screen 864 pixels high.
+        cellf = ttk.Frame(classes)
+        cellf.grid(row=0, column=4, rowspan=5, sticky="ne", padx=(4, 0))
+        classes.columnconfigure(4, weight=1)
+        # the block and the class table are both five rows, the fifth the
+        # Apply buttons'; any height the block has over the table goes to that
+        # row, or the grid would spread it over the table's rows and they
+        # would stop lining up with the block's
+        classes.rowconfigure(4, weight=1)
+        # The rule of the block: every field the same width, every text
+        # starting at the same edge (the heading, the labels of each of the
+        # two groups, and "Apply now"). Hence one grid of label / field /
+        # Default columns per group, not a packed cell per setting.
+        ttk.Label(cellf, text="Cell loading",
+                  style="FieldLabel.TLabel").grid(row=0, column=0, columnspan=6, sticky="w", padx=4)
+        self.cell_vars = {}
+        self.cell_default_btns = {}
+        # as wide as the largest value of any of the five and one more, so
+        # that no value sits hard against the field's arrows
+        field_width = max(len(str(row[5])) for row in self.CELL_LOADING) + 1
+        for n, (key, label, fallback, _whole, _lowest, top, step) in enumerate(self.CELL_LOADING):
+            var = tk.StringVar(value=self._cell_default(key, fallback))
+            self.cell_vars[key] = var
+            row, first = 1 + n // 2, 3 * (n % 2)
+            ttk.Label(cellf, text=label).grid(row=row, column=first, sticky="w",
+                                              padx=(4 if first == 0 else 12, 4), pady=1)
+            ttk.Spinbox(cellf, textvariable=var, width=field_width, from_=0, to=top,
+                        increment=step).grid(row=row, column=first + 1, sticky="w", pady=1)
+            # asked of the engine when pressed, not when the window was built:
+            # the engine can be changed on the Paths tab in between
+            btn = ttk.Button(cellf, text="Default", width=7,
+                             command=lambda k=key, f=fallback, v=var: v.set(self._cell_default(k, f)))
+            btn.grid(row=row, column=first + 2, sticky="w", padx=2, pady=1)
+            self.cell_default_btns[key] = btn
+        # below the first group, its left edge on the labels'
+        ttk.Button(cellf, text="Apply now", command=self.apply_cell_loading).grid(
+            row=4, column=0, columnspan=2, sticky="w", padx=4, pady=1)
+        self._cell_loading_read_current()
         midrow = ttk.Frame(runf)
         midrow.pack(fill="x", padx=4, pady=(6, 2))
-        ttk.Label(midrow, text="Mid-range cutoff (size/distance; objects smaller than this "
-                               "on screen vanish before the distant-land band; lower = "
-                               "small objects visible farther):").pack(side="left")
+        ttk.Label(midrow, text="Mid-range cutoff (default OpenMW parameter; determines the maximum size of "
+                               "objects vanishing within the OpenMW viewing distance beyond the active "
+                               "cell):").pack(side="left")
         self.midrange_var = tk.StringVar(value="0.01")
         ttk.Spinbox(midrow, textvariable=self.midrange_var, width=7, from_=0.001, to=0.5,
                     increment=0.005).pack(side="left", padx=4)
@@ -437,6 +555,26 @@ class GeneratorGUI:
             "higher = quicker DL load, but uses more processing power.")).pack(
             anchor="w", padx=4, pady=(0, 2))
         self._threads_read_current()
+        # Distant object textures: shown only beside an engine that knows the
+        # setting (its defaults list the key). Any other engine would ignore the
+        # line, so there the row is not built at all.
+        if self._engine_declares(self.TEXSKIP_KEY):
+            texrow = ttk.Frame(runf)
+            texrow.pack(fill="x", padx=4, pady=(6, 2))
+            ttk.Label(texrow, text="Distant object textures",
+                      style="FieldLabel.TLabel").pack(side="left")
+            self.texskip_var = tk.StringVar(value=self.TEXSKIP_LABELS[self.TEXSKIP_DEFAULT])
+            ttk.Combobox(texrow, textvariable=self.texskip_var, width=13, state="readonly",
+                         values=list(self.TEXSKIP_LABELS)).pack(side="left", padx=6)
+            ttk.Button(texrow, text="Default", width=7,
+                       command=lambda: self.texskip_var.set(
+                           self.TEXSKIP_LABELS[self.TEXSKIP_DEFAULT])).pack(side="left", padx=2)
+            ttk.Button(texrow, text="Apply now", command=self.apply_texskip).pack(side="left", padx=8)
+            ttk.Label(runf, justify="left", text=(
+                "The size the textures of distant objects are kept at: smaller = less memory used. "
+                "Objects within the view distance keep their full textures.")).pack(
+                anchor="w", padx=4, pady=(0, 2))
+            self._texskip_read_current()
         self.progress = ttk.Progressbar(runf, mode="determinate")
         self.progress.pack(fill="x", padx=4, pady=4)
         self.status_var = tk.StringVar(value="Idle. Standard usage: Load plugin list, "
@@ -875,6 +1013,20 @@ class GeneratorGUI:
                         break
             if not cache_dir:
                 return
+            if self.store_once:
+                # the newer layout: one placement file per area, the models
+                # in a subfolder
+                ds = os.path.join(cache_dir, self._layout_dir())
+                areas = [e for e in os.scandir(ds) if e.name.endswith(".mwdp")]
+                if not areas:
+                    return
+                gb = sum(os.path.getsize(os.path.join(d, name))
+                         for d, _, names in os.walk(ds) for name in names) / 1024**3
+                newest = max(e.stat().st_mtime for e in areas)
+                self._log(f"current generation on disk: {len(areas)} areas, {gb:.2f} GB, "
+                          f"generated {time.strftime('%Y-%m-%d %H:%M', time.localtime(newest))} "
+                          f"({ds})")
+                return
             ds = os.path.join(cache_dir, "distant-statics")
             meshes = [e for e in os.scandir(ds) if e.name.endswith(".osgb")]
             if not meshes:
@@ -911,6 +1063,17 @@ class GeneratorGUI:
     def _fog_hint(self):
         # show the viewing distance in the same unit so the numbers relate
         try:
+            if self.store_once:
+                # on this engine the picture ends at the distant land distance
+                # when one is set past the viewing distance
+                try:
+                    end = float(self._read_setting(self.DLDIST_KEY) or 0)
+                    view = float(self._read_setting("viewing distance") or 0)
+                except ValueError:
+                    end = view = 0.0
+                if end > view > 0:
+                    return (f"Distant land is drawn out to {end:.0f} units = {end / 8192.0:.1f} cells "
+                            "(Distant Land tab). 'Fully fogged at' beyond that is invisible.")
             for sp in self._settings_paths():
                 with open(sp, "r", encoding="utf-8", errors="replace") as f:
                     m = re.search(r"viewing distance\s*=\s*([0-9.]+)", f.read())
@@ -982,7 +1145,7 @@ class GeneratorGUI:
             cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
         else:
             where = "OpenMW default"
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+            cfg = os.path.join(self._default_cfg_dir(), "settings.cfg")
         if not os.path.isfile(cfg):
             messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
             return
@@ -1055,8 +1218,14 @@ class GeneratorGUI:
     }
 
     def _light_cfg_paths(self):
-        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
-        return [p for p in (self.profile_var.get(), docs) if os.path.isfile(p)]
+        docs = os.path.join(self._default_cfg_dir(), "openmw.cfg")
+        paths = []
+        for p in (self.profile_var.get(), docs):
+            # one file, once: a hand-picked configuration is both of these
+            if os.path.isfile(p) and os.path.normcase(os.path.normpath(p)) not in (
+                    os.path.normcase(os.path.normpath(q)) for q in paths):
+                paths.append(p)
+        return paths
 
     def _light_match_preset(self):
         cur = tuple(self.light_vars[k].get().strip() for k in ("constant", "linear", "quadratic"))
@@ -1111,6 +1280,17 @@ class GeneratorGUI:
         self.misplaced = False
         self.state["engine_exe"] = path
         save_state(self.state)
+        # Which distant land layout Generate and the in-game switch work on is
+        # the engine's: follow the new engine at once. The Distant Land tab's
+        # rows are built when the app starts, so they follow at the next start.
+        had = (self.store_once, self.ends_picture)
+        self.store_once = self._engine_declares(self.ONCE_KEY)
+        self.ends_picture = self._engine_declares(self.DLDIST_KEY)
+        if (self.store_once, self.ends_picture) != had:
+            messagebox.showinfo("Restart the app",
+                                "This engine has a different kind of distant land than the one the app "
+                                "was started beside.\n\nClose the app and start it again, so that the "
+                                "Distant Land tab shows this engine's options.")
 
     def _pick_mo2(self):
         path = filedialog.askopenfilename(title="Locate ModOrganizer.exe",
@@ -1126,31 +1306,79 @@ class GeneratorGUI:
         save_state(self.state)
         self._mo2_refresh_profiles()
 
+    def _default_cfg_dir(self):
+        # Where OpenMW keeps its configuration when it is not run through Mod
+        # Organizer 2: Documents\My Games\OpenMW - unless an openmw.cfg kept
+        # somewhere else has been picked on the Paths tab. Then it is that
+        # file's folder, everywhere the app means "the OpenMW default location"
+        # (the "Update OpenMW settings.cfg" buttons, the second settings file
+        # of the Distant Land tab, the log folder).
+        custom = self.state.get("custom_cfg") or ""
+        if custom and os.path.isfile(custom):
+            return os.path.dirname(custom)
+        return os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW")
+
+    def _pick_cfg(self):
+        path = filedialog.askopenfilename(title="Locate openmw.cfg",
+                                          filetypes=[("openmw.cfg", "openmw.cfg")])
+        if not path:
+            return
+        if os.path.basename(path).lower() != "openmw.cfg":
+            messagebox.showerror("Error", "Select openmw.cfg itself - its folder is taken as the "
+                                          "configuration folder (settings.cfg is expected beside it).")
+            return
+        path = os.path.normpath(path)
+        self.state["custom_cfg"] = path
+        save_state(self.state)
+        self._resolve_profile_cfg()
+        self._log(f"configuration in use: {path} (picked by hand; the other tabs show this "
+                  "configuration's values after the app is started again)")
+        if not os.path.isfile(os.path.join(os.path.dirname(path), "settings.cfg")):
+            messagebox.showwarning("No settings.cfg yet",
+                                   "There is no settings.cfg beside this openmw.cfg.\n\nStart the game once with "
+                                   "this configuration so that it writes one; until then the settings buttons "
+                                   "have nothing to change.")
+        self.load_plugins()
+
+    def _reset_cfg(self):
+        if not self.state.get("custom_cfg"):
+            return
+        self.state["custom_cfg"] = ""
+        save_state(self.state)
+        cfg = self._resolve_profile_cfg()
+        self._log(f"configuration in use: {cfg} (found automatically)")
+        self.load_plugins()
+
     def _resolve_profile_cfg(self):
-        # Single rule, no manual override: MO2 profile's openmw.cfg when MO2
-        # is configured, else the OpenMW default location. The resolved path
-        # is shown read-only on the Paths tab.
+        # An openmw.cfg picked by hand comes first. Without one: the MO2
+        # profile's openmw.cfg when MO2 is configured, else the OpenMW default
+        # location. The resolved path is shown read-only on the Paths tab.
         pdir = self._mo2_profiles_dir()
-        cfg = None
-        if self.state.get("mo2_dir") and pdir and self.mo2_profile_var.get():
+        custom = self.state.get("custom_cfg") or ""
+        cfg = custom if custom and os.path.isfile(custom) else None
+        if not cfg and self.state.get("mo2_dir") and pdir and self.mo2_profile_var.get():
             cand = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
             if os.path.isfile(cand):
                 cfg = cand
         if not cfg:
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
+            cfg = os.path.join(self._default_cfg_dir(), "openmw.cfg")
         self.profile_var.set(cfg)
         self.state["profile_cfg"] = cfg
         save_state(self.state)
         if hasattr(self, "resolved_var"):
             self.resolved_var.set(cfg)
         if hasattr(self, "log_path_vars"):
-            self._refresh_log_paths(cfg)
+            self._refresh_log_paths()
         return cfg
 
-    def _refresh_log_paths(self, cfg):
-        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW")
+    def _refresh_log_paths(self):
+        docs = self._default_cfg_dir()
         userdir = os.path.expanduser("~")
-        mo2dir = os.path.dirname(cfg) if self.state.get("mo2_dir") else ""
+        # the MO2 rows are the chosen profile's folder, whatever configuration
+        # is in use (a hand-picked one is not the profile's)
+        pdir = self._mo2_profiles_dir()
+        mo2dir = (os.path.join(pdir, self.mo2_profile_var.get())
+                  if self.state.get("mo2_dir") and pdir and self.mo2_profile_var.get() else "")
         for var, val in zip(self.log_path_vars, (docs, userdir, mo2dir, mo2dir)):
             var.set(val)
 
@@ -1437,7 +1665,7 @@ class GeneratorGUI:
             cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
         else:
             where = "OpenMW default"
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+            cfg = os.path.join(self._default_cfg_dir(), "settings.cfg")
         if not os.path.isfile(cfg):
             messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
             return where, None
@@ -1589,6 +1817,9 @@ class GeneratorGUI:
                                    "(is it an OpenMW-player profile?)")
             return
         self.state["mo2_profile"] = name
+        # the last choice made by hand wins: choosing a profile puts it into
+        # use, over an openmw.cfg picked by hand earlier
+        self.state["custom_cfg"] = ""
         save_state(self.state)
         self._resolve_profile_cfg()
         self.load_plugins()
@@ -1619,7 +1850,7 @@ class GeneratorGUI:
             cfg = os.path.join(pdir, self.mo2_profile_var.get(), "openmw.cfg")
             cfgs = [cfg] if os.path.isfile(cfg) else []
         else:
-            docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "openmw.cfg")
+            docs = os.path.join(self._default_cfg_dir(), "openmw.cfg")
             cfgs = [docs] if os.path.isfile(docs) else []
             where = "OpenMW default location"
         if not cfgs:
@@ -1970,8 +2201,7 @@ class GeneratorGUI:
             cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
         else:
             where = "OpenMW default location"
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games",
-                               "OpenMW", "settings.cfg")
+            cfg = os.path.join(self._default_cfg_dir(), "settings.cfg")
         if not os.path.isfile(cfg):
             messagebox.showerror("Error", f"No settings.cfg found for the {where}.")
             return
@@ -2012,6 +2242,152 @@ class GeneratorGUI:
         # gameplay read the same distant-land config
         self._write_settings_pairs(b"[Terrain]", [(b"object paging read threads", str(n))])
         self._log(f"distant chunk read threads applied to all settings files: {n} "
+                  "(takes effect next game start)")
+
+    # ---------- distant object textures (engines with the store-once distant land)
+
+    TEXSKIP_KEY = "distant statics texture skip"
+    # the setting counts size steps left out: 0 = full, 1 = half each way, 2 = a quarter
+    TEXSKIP_LABELS = ("Full size", "Half size", "Quarter size")
+    TEXSKIP_DEFAULT = 1
+
+    def _engine_declares(self, key):
+        # Does the engine this app sits beside know a settings key? The engine's
+        # own list of settings (in base64) is OGXdefaults.bin. Engines from
+        # before that file kept the list in defaults.bin - which beside a newer
+        # engine is stock OpenMW's file again and lists none of this engine's
+        # keys, so the first of the two that exists is the one that answers.
+        text = self._engine_defaults_text()
+        return text is not None and re.search(r"^" + re.escape(key) + r"\s*=", text, re.M) is not None
+
+    def _engine_defaults_text(self):
+        # the engine's list of settings and their defaults as text, or None
+        # (see _engine_declares for which of the two files answers)
+        folder = os.path.dirname(self.engine_exe)
+        for name in ("OGXdefaults.bin", "defaults.bin"):
+            try:
+                with open(os.path.join(folder, name), "rb") as f:
+                    return base64.b64decode(f.read()).decode("utf-8", "replace")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                return None
+        return None
+
+    # ---------- the newer distant land (engines that list the store-once key)
+
+    ONCE_KEY = "distant statics store once"
+    DLDIST_KEY = "distant land distance"
+    # ten cells: the far end of the game's own View Distance slider
+    DLDIST_DEFAULT = "81920"
+
+    def _layout_dir(self):
+        # the folder, under the cache folder, of the layout this engine reads
+        return "distant-statics-once" if self.store_once else "distant-statics"
+
+    def _read_setting(self, key):
+        # the value the first settings file holds for a key, or None
+        for sp in self._settings_paths():
+            try:
+                with open(sp, "r", encoding="utf-8", errors="replace") as f:
+                    m = re.search(r"^" + re.escape(key) + r"[ \t]*=[ \t]*(.*)$", f.read(), re.M)
+            except OSError:
+                continue
+            return m.group(1).strip() if m else None
+        return None
+
+    @staticmethod
+    def _plain_number(value):
+        # 66672.0 -> "66672": the settings files hold plain digits
+        return str(int(value)) if value == int(value) else str(value)
+
+    def _picture_end_read_current(self):
+        # the landmarks' field shows the distance the game already uses
+        value = self._read_setting(self.DLDIST_KEY)
+        try:
+            if value is not None and float(value) > 0:
+                self.class_vars["end very far"].set(self._plain_number(float(value)))
+        except ValueError:
+            pass
+
+    def _picture_end(self):
+        # Where the picture ends on an engine with the newer distant land: the
+        # landmarks' "Visible until". It has to be a distance there, so a
+        # blank, 0 or unreadable field becomes the default, in the field too.
+        var = self.class_vars["end very far"]
+        try:
+            value = float(var.get())
+        except ValueError:
+            value = 0.0
+        if value <= 0:
+            value = float(self.DLDIST_DEFAULT)
+            var.set(self.DLDIST_DEFAULT)
+        return self._plain_number(value)
+
+    def apply_class_ends(self):
+        # The three "Visible until" distances alone: the game reads them at
+        # its start and they decide nothing about what is generated (only the
+        # minimum sizes do), so no generation is needed for them.
+        if self.ends_picture:
+            self._picture_end()
+        pairs = []
+        for shortkey in ("end near", "end far", "end very far"):
+            value = self.class_vars[shortkey].get().strip()
+            if not value:
+                continue
+            try:
+                number = float(value)
+                if number < 0 or 0 < number < 500:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Error", f"'Visible until' of {value} is not a usable distance. Use plain "
+                                              "digits in game units (8192 = one cell): 500 or more, or 0.")
+                return
+            pairs.append((("distant statics " + shortkey).encode(), value))
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
+            return
+        if self.ends_picture:
+            pairs.append((self.DLDIST_KEY.encode(), self._picture_end()))
+        if not pairs:
+            return
+        self._write_settings_pairs(b"[Terrain]", pairs)
+        self._log("distances applied to all settings files: "
+                  + ", ".join(f"{k.decode()} = {v}" for k, v in pairs) + " (takes effect next game start)")
+        if self.ends_picture:
+            try:
+                view = float(self._read_setting("viewing distance") or 0)
+            except ValueError:
+                view = 0.0
+            if view >= float(self._picture_end()):
+                self._log(f"note: the game's View Distance ({view:.0f} units) reaches as far as the landmarks' "
+                          "distance, so distant land has nothing left to draw - lower the View Distance in "
+                          "the game's options, or raise the landmarks' distance")
+
+    def _texskip_read_current(self):
+        paths = self._settings_paths()
+        if not paths:
+            return
+        try:
+            with open(paths[0], "r", encoding="utf-8", errors="replace") as f:
+                m = re.search(r"^" + re.escape(self.TEXSKIP_KEY) + r"\s*=\s*(\d+)", f.read(), re.M)
+            if m and int(m.group(1)) < len(self.TEXSKIP_LABELS):
+                self.texskip_var.set(self.TEXSKIP_LABELS[int(m.group(1))])
+        except OSError:
+            pass
+
+    def apply_texskip(self):
+        label = self.texskip_var.get()
+        if label not in self.TEXSKIP_LABELS:
+            messagebox.showerror("Error", "Choose one of: " + ", ".join(self.TEXSKIP_LABELS) + ".")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
+            return
+        # both settings files, like the other distant-land keys
+        self._write_settings_pairs(
+            b"[Terrain]", [(self.TEXSKIP_KEY.encode(), str(self.TEXSKIP_LABELS.index(label)))])
+        self._log(f"distant object textures applied to all settings files: {label.lower()} "
                   "(takes effect next game start)")
 
     OEGO_BOOL_KEYS = ("occlusion culling", "occlusion culling terrain",
@@ -2068,11 +2444,11 @@ class GeneratorGUI:
             cfg = os.path.join(pdir, self.mo2_profile_var.get(), "settings.cfg")
         else:
             where = "OpenMW default"
-            cfg = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+            cfg = os.path.join(self._default_cfg_dir(), "settings.cfg")
         if not os.path.isfile(cfg):
             messagebox.showerror("Error", f"No settings.cfg found for the {where} location.")
             return
-        cam_pairs = [(k.encode(), "true" if self.oego_vars[k].get() else "false")
+        cam_pairs =[(k.encode(), "true" if self.oego_vars[k].get() else "false")
                      for k in self.OEGO_BOOL_KEYS if not k.startswith("soft")]
         cam_pairs.append((b"occlusion test margin", self.oego_vars["occlusion test margin"].get().strip()))
         sh_pairs = [(b"soft shadows", "true" if self.oego_vars["soft shadows"].get() else "false"),
@@ -2226,16 +2602,70 @@ class GeneratorGUI:
                              (b"object paging active grid", "false"),
                              (b"object paging landmark size", "300"),
                              (b"object paging cache compression", "true"))
-    PRELOAD_PAIRS = ((b"preload num threads", "4"), (b"preload distance", "3000"),
-                     (b"cache expiry delay", "600"), (b"preload cell cache min", "24"),
-                     (b"preload cell cache max", "48"))
+    # ---------- cell loading: OpenMW's own five [Cells] settings
+    # Nothing sets these automatically; they are the user's, in the fields
+    # beside the class table, each with a Default button that gives OpenMW's
+    # own value.
+    # (key, label, OpenMW 0.51's default, whole number?, lowest allowed, the
+    # field's upper end, its step). The lowest values are the engine's
+    # (components/settings/categories/cells.hpp; the distance is "> 0").
+    CELL_LOADING = (
+        ("preload num threads", "Load threads", "1", True, 1, 16, 1),
+        ("preload distance", "Load distance", "1000", False, 0, 20000, 500),
+        ("preload cell cache min", "Cells kept, min", "12", True, 1, 200, 1),
+        ("preload cell cache max", "max", "20", True, 1, 200, 1),
+        ("cache expiry delay", "Hold time, s", "5", False, 0, 3600, 5),
+    )
+
+    def _cell_default(self, key, fallback):
+        # OpenMW's own default for a [Cells] key: the value the defaults file
+        # beside the engine gives it, else the one of OpenMW 0.51
+        text = self._engine_defaults_text() or ""
+        m = re.search(r"^" + re.escape(key) + r"[ \t]*=[ \t]*(\d+(?:\.\d+)?)[ \t]*$", text, re.M)
+        return m.group(1) if m else fallback
+
+    def _cell_loading_read_current(self):
+        # the fields show what the settings hold; a key the file does not set
+        # keeps OpenMW's default, which is what the game then uses
+        for key, *_ in self.CELL_LOADING:
+            value = self._read_setting(key)
+            if value is not None and re.fullmatch(r"\d+(\.\d+)?", value.strip()):
+                self.cell_vars[key].set(value.strip())
+
+    def apply_cell_loading(self):
+        values = {}
+        for key, label, default, whole, lowest, _top, _step in self.CELL_LOADING:
+            text = self.cell_vars[key].get().strip()
+            good = re.fullmatch(r"\d+" if whole else r"\d+(\.\d+)?", text) is not None
+            if good and (float(text) < lowest or (key == "preload distance" and float(text) <= 0)):
+                good = False
+            if not good:
+                name = "Cells kept, max" if label == "max" else label
+                wanted = ("a whole number, %d or more" % lowest if whole
+                          else "a number above 0" if key == "preload distance" else "a number, 0 or more")
+                messagebox.showerror("Error", f"{name} must be {wanted} (OpenMW default {default}).")
+                return
+            values[key] = text
+        if int(values["preload cell cache min"]) > int(values["preload cell cache max"]):
+            messagebox.showerror("Error", "Cells kept: the minimum cannot be larger than the maximum.")
+            return
+        if self._game_running():
+            messagebox.showwarning("Game running", "Close OpenMW first - read at startup only.")
+            return
+        self._write_settings_pairs(b"[Cells]", [(key.encode(), values[key]) for key, *_ in self.CELL_LOADING])
+        self._log("cell loading settings applied to all settings files: "
+                  + ", ".join(f"{key} = {values[key]}" for key, *_ in self.CELL_LOADING)
+                  + " (takes effect next game start)")
 
     def _settings_paths(self):
         profile = os.path.join(os.path.dirname(self.profile_var.get()), "settings.cfg")
-        docs = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "OpenMW", "settings.cfg")
+        docs = os.path.join(self._default_cfg_dir(), "settings.cfg")
         paths = []
         for p in (profile, docs):
-            if os.path.isfile(p) and p not in paths:
+            # one file, once: with a hand-picked configuration both names are
+            # the same file, however its path happens to be spelled
+            if os.path.isfile(p) and os.path.normcase(os.path.normpath(p)) not in (
+                    os.path.normcase(os.path.normpath(q)) for q in paths):
                 paths.append(p)
         return paths
 
@@ -2249,11 +2679,12 @@ class GeneratorGUI:
     # Engine defaults (settings-default.cfg / defaults.bin), MGE XE-like:
     # near = small statics to fog range, far = medium statics twice that,
     # very far = landmarks to the horizon.
-    # the reference rings: 3 and 6 cells, landmarks to 60000
+    # the reference rings: 3 and 6 cells, landmarks to ten cells; the
+    # package's settings fragment carries the same numbers
     CLASS_DEFAULTS = {
         "min size near": "150", "end near": "24576",
         "min size far": "400", "end far": "49152",
-        "min size very far": "1000", "end very far": "60000",
+        "min size very far": "1000", "end very far": "81920",
     }
 
     def _save_class(self, key, var):
@@ -2267,6 +2698,8 @@ class GeneratorGUI:
         # files. The engine's save-load refresh recomputes state hashes from
         # these same keys, so generation and gameplay must agree or every
         # supercell looks stale on every load.
+        if self.ends_picture:
+            self._picture_end()     # the landmarks' field holds a distance before it is read below
         pairs = [(("distant statics " + key).encode(), var.get().strip())
                  for key, var in self.class_vars.items() if var.get().strip()]
         # Generation does not force-enable distant land in-game; the
@@ -2275,6 +2708,12 @@ class GeneratorGUI:
         if self.toggle_var.get():
             pairs.append((b"object paging disk cache dir",
                           os.path.join(TOOL_DIR, "distant-land-cache")))
+        if self.store_once:
+            # the game has to read the layout this engine's Generate writes
+            pairs.append((self.ONCE_KEY.encode(), "true"))
+        if self.ends_picture:
+            # ... and the picture ends where the landmarks do
+            pairs.append((self.DLDIST_KEY.encode(), self._picture_end()))
         if not pairs:
             return  # blank fields => generation uses the game's own values; nothing to sync
         for p in self._settings_paths():
@@ -2321,11 +2760,21 @@ class GeneratorGUI:
         if enable:
             # distant statics only exist under the engine's own distant
             # terrain (the quad-tree world that owns object paging), so
-            # enabling in-game also switches that on, with the paging and
-            # cell-preload values the reference setup runs. Disabling leaves
-            # them: distant terrain is stock OpenMW's own feature.
-            self._write_settings_pairs(b"[Terrain]", list(self.DISTANT_TERRAIN_PAIRS))
-            self._write_settings_pairs(b"[Cells]", list(self.PRELOAD_PAIRS))
+            # enabling in-game also switches that on, with the paging values
+            # the reference setup runs. Disabling leaves them: distant terrain
+            # is stock OpenMW's own feature. [Cells] is not written in either
+            # direction.
+            terrain = list(self.DISTANT_TERRAIN_PAIRS)
+            if self.store_once:
+                # this engine's distant land is the newer layout
+                terrain.append((self.ONCE_KEY.encode(), "true"))
+            if self.ends_picture:
+                # ... drawn from the game's View Distance out to the landmarks'
+                # distance: without one there would be nothing for it to draw.
+                # (The landmarks' field shows the distance the settings already
+                # hold, so an existing one is written back as it is.)
+                terrain.append((self.DLDIST_KEY.encode(), self._picture_end()))
+            self._write_settings_pairs(b"[Terrain]", terrain)
         changed = []
         for p in self._settings_paths():
             self._backup_config(p)
@@ -2425,6 +2874,8 @@ class GeneratorGUI:
         if os.path.isfile(settings_src):
             with open(settings_src, "r", encoding="utf-8", errors="replace") as f:
                 settings = f.read()
+        if self.ends_picture:
+            self._picture_end()     # the landmarks' field holds a distance before it is read below
         for shortkey, var in self.class_vars.items():
             value = var.get().strip()
             key = "distant statics " + shortkey
@@ -2459,6 +2910,14 @@ class GeneratorGUI:
         # cache and syncs the game settings to match; whichever engine's app
         # you bake from owns the result.
         self.cache_dir = os.path.join(TOOL_DIR, "distant-land-cache")
+        if self.store_once:
+            # the tool writes the layout this key selects; on an engine that
+            # has the newer layout that is the one to generate
+            pat = r"(?m)^" + re.escape(self.ONCE_KEY) + r"\s*=.*$"
+            if re.search(pat, settings):
+                settings = re.sub(pat, self.ONCE_KEY + " = true", settings)
+            else:
+                settings = settings.replace("[Terrain]", "[Terrain]" + chr(10) + self.ONCE_KEY + " = true", 1)
         pat = r"(?m)^object paging disk cache dir\s*=.*$"
         if re.search(pat, settings):
             settings = re.sub(pat, "object paging disk cache dir = " + self.cache_dir.replace(chr(92), chr(92) * 2), settings)
@@ -2478,6 +2937,20 @@ class GeneratorGUI:
         if not os.path.isfile(self.engine_exe):
             messagebox.showerror("Error", "openmw.exe not found. Place the 'Distant Land Generator' "
                                           "folder inside your OpenMW folder (next to openmw.exe).")
+            return
+        # The cache lives in this app's folder, inside the OpenMW folder. Under
+        # Program Files Windows refuses the write unless the app runs as
+        # administrator: say so before the tool starts.
+        self.denied_note = None
+        exc = probe_write(self.cache_dir)
+        if exc is not None:
+            if is_access_denied(exc):
+                self._show_denied(TOOL_DIR, title="Distant land cannot be saved here",
+                                  extra=" Nothing has been generated.")
+                self.status_var.set("Generation not started - " + self.denied_note)
+            else:
+                messagebox.showerror("Error", "The distant land folder cannot be used:\n%s\n\n%s"
+                                     % (self.cache_dir, exc))
             return
         # A full-world mge-exact bake is small (measured ~0.6 GB at default
         # classes); warn only when the drive is genuinely tight.
@@ -2513,6 +2986,12 @@ class GeneratorGUI:
                     self._log("installed bundled openmw-distantlandtool.exe beside openmw.exe")
             except OSError as e:
                 self._log(f"could not install bundled generator tool: {e}")
+                if is_access_denied(e):
+                    # never fall through to an older tool left beside openmw.exe
+                    self._show_denied(os.path.dirname(self.engine_exe),
+                                      title="Distant land cannot be saved here",
+                                      extra=" Nothing has been generated.")
+                    return
         if not os.path.isfile(tool):
             messagebox.showerror("Error", "generator tool not found: " + tool)
             return
@@ -2542,7 +3021,7 @@ class GeneratorGUI:
         last_size = 0
         last_growth = time.monotonic()
         started = time.monotonic()
-        cache_cur = os.path.join(self.cache_dir, "distant-statics")
+        cache_cur = os.path.join(self.cache_dir, self._layout_dir())
         size_txt = ""
         last_measure = 0.0
         n = total = 0
@@ -2571,7 +3050,10 @@ class GeneratorGUI:
             if n and total and time.monotonic() - last_measure > 10:
                 last_measure = time.monotonic()
                 try:
-                    gb = sum(e.stat().st_size for e in os.scandir(cache_cur)) / 1024**3
+                    # every file under the layout's folder (the newer layout
+                    # keeps its models in a subfolder)
+                    gb = sum(os.path.getsize(os.path.join(d, name))
+                             for d, _, names in os.walk(cache_cur) for name in names) / 1024**3
                     size_txt = f" - {gb:.2f} GB written"
                     free_gb = shutil.disk_usage(cache_cur).free / 1024**3
                     if free_gb < 10:
@@ -2611,7 +3093,26 @@ class GeneratorGUI:
             with open(logpath, "r", encoding="utf-8", errors="replace") as f:
                 logtext = f.read()
             completed = "Distant land generation complete" in logtext
-            disk_failed = "Distant land generation FAILED" in logtext
+            # the tool words it "Distant statics generation FAILED" in the
+            # distant-statics mode and "Distant land generation FAILED" otherwise
+            disk_failed = "generation FAILED" in logtext
+            # A tool from another engine version cannot read this engine's list
+            # of settings (defaults.bin) and stops before generating anything.
+            # It says so in its own Fatal error window and, once that is
+            # closed, in its log: an older tool beside a newer engine words it
+            # "Default setting ... is not initialized", a newer tool beside an
+            # older engine "Trying to retrieve a non-existing setting"
+            # (components/settings/settings.cpp).
+            fatal = [ln.split("Fatal error:", 1)[1].strip() for ln in logtext.splitlines()
+                     if "Fatal error:" in ln]
+            if not completed and fatal and ("is not initialized" in fatal[-1]
+                                            or "non-existing setting" in fatal[-1]):
+                self.status_var.set("Nothing generated: openmw-distantlandtool.exe and openmw.exe come from "
+                                    "different versions (their lists of settings differ). Use the tool "
+                                    "shipped with this engine - beside openmw.exe and in this app's folder - "
+                                    "then press Generate again.")
+                self._log(f"the tool does not belong to this engine (exit code {rc}): {fatal[-1][:160]}")
+                return
             # A pre-mge-exact tool silently ignores --distant-statics and
             # runs the retired streaming bake instead, filling the cache
             # with the wrong format. The supercell mode always logs its
@@ -2624,7 +3125,12 @@ class GeneratorGUI:
                 return
         except (OSError, TypeError):
             pass
-        if disk_failed:
+        denied = probe_write(os.path.join(self.cache_dir, self._layout_dir())) if disk_failed else None
+        if denied is not None and is_access_denied(denied):
+            self.denied_note = denied_line(TOOL_DIR)
+            self._log(self.denied_note)
+            self.status_var.set("Generation STOPPED - " + self.denied_note)
+        elif disk_failed:
             self.status_var.set("Generation INCOMPLETE - some chunks could not be saved, most likely "
                                 "the disk is full. Free up space and press Generate to fill the gaps.")
         elif completed:
@@ -2648,21 +3154,60 @@ class GeneratorGUI:
             self._log("stop requested")
 
     def view_warnings(self):
-        if not self.scratch:
+        if not self.scratch and not self.denied_note:
             return
-        logpath = os.path.join(self.scratch, "config", "openmw.log")
-        try:
-            with open(logpath, "r", encoding="utf-8", errors="replace") as f:
-                warn = [ln for ln in f if " W] " in ln or " E] " in ln]
-        except OSError:
-            warn = []
+        # the generation runs through the standalone tool, which logs under
+        # its own name
+        warn = []
+        if self.scratch:
+            logpath = os.path.join(self.scratch, "config", "openmw-distantlandtool.log")
+            try:
+                with open(logpath, "r", encoding="utf-8", errors="replace") as f:
+                    warn = [ln for ln in f if " W] " in ln or " E] " in ln]
+            except OSError:
+                warn = []
+        warn = warn[-2000:]
+        if self.denied_note:
+            warn.insert(0, self.denied_note + "\n\n")
         win = tk.Toplevel(self.root)
         win.title(f"Warnings from last run ({len(warn)})")
         win.geometry("820x400")
         text = tk.Text(win, font=("Consolas", 8))
         text.pack(fill="both", expand=True)
-        text.insert("1.0", "".join(warn[-2000:]) or "No warnings.")
+        text.insert("1.0", "".join(warn) or "No warnings.")
         text.config(state="disabled")
+
+    def _show_denied(self, folder, title="This change cannot be saved", extra=""):
+        self.denied_note = denied_line(folder)
+        self._log(self.denied_note)
+        messagebox.showerror(
+            title,
+            "Windows does not let this app write to:\n%s\n\n" % folder + DENIED_STEPS % extra)
+
+    def _on_callback_error(self, exc_type, exc, tb):
+        if isinstance(exc, OSError) and is_access_denied(exc):
+            name = getattr(exc, "filename", None)
+            folder = os.path.dirname(name) if name else TOOL_DIR
+            # open() reports a file held by another program the same way as
+            # a folder without rights; a fresh file in the folder tells them apart
+            probe = probe_write(folder)
+            if probe is not None and is_access_denied(probe):
+                self._show_denied(folder)
+            else:
+                self._log("could not write %s: %s" % (name or folder, exc))
+                messagebox.showerror("Error", "The file could not be written - another program "
+                                              "may have it open:\n%s" % (name or folder))
+            return
+        import traceback
+        self._log("unexpected error: " + "".join(traceback.format_exception(exc_type, exc, tb)).rstrip())
+
+    def _startup_write_check(self):
+        exc = probe_write(TOOL_DIR)
+        if exc is not None and is_access_denied(exc):
+            self.denied_note = denied_line(TOOL_DIR)
+            self._log(self.denied_note)
+            self._log("Until then the Paths tab is not remembered between launches, config backups "
+                      "are not kept, and distant land cannot be generated.")
 
     def _log(self, msg):
         self.logbox.config(state="normal")

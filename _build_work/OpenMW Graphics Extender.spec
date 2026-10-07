@@ -10,7 +10,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['redux_atlas', 'numpy', 'PIL'],  # the atlas bake is the Redux variant's; its imports stay out of this bundle
     noarchive=False,
     optimize=0,
 )
